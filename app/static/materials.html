@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>学习素材 · 每日学习规划系统</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <link href="/static/style.css" rel="stylesheet" />
+  </head>
+  <body data-bg="materials">
+    <div class="container py-4">
+      <div class="glass-card rise d-flex align-items-center mb-3 px-3 py-2">
+        <h5 class="brand me-auto">每日学习规划系统</h5>
+        <div id="nav"></div>
+      </div>
+
+      <!-- 规划文档目录设置 -->
+      <div class="card rise mb-3" style="--i: 1">
+        <div class="card-body py-2">
+          <div class="row g-2 align-items-center">
+            <label class="col-auto col-form-label col-form-label-sm"
+              >规划文档目录：</label
+            >
+            <div class="col">
+              <input id="planDir" class="form-control form-control-sm" />
+            </div>
+            <div class="col-auto">
+              <button class="btn btn-sm btn-primary" onclick="saveDir()">
+                保存
+              </button>
+              <button class="btn btn-sm btn-outline-secondary" onclick="loadDocs()">
+                重新扫描
+              </button>
+            </div>
+          </div>
+          <div id="dirHint" class="form-text"></div>
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <!-- 左栏：我的想法 -->
+        <div class="col-md-6">
+          <div class="card rise h-100" style="--i: 2">
+            <div class="card-header d-flex justify-content-between align-items-center">
+              <span>我的想法（随手记）</span>
+              <button class="btn btn-sm btn-success" onclick="openNote()">+ 新建笔记</button>
+            </div>
+            <div class="card-body" id="noteList" style="max-height: 62vh; overflow: auto">
+              <p class="text-muted small mb-0">加载中…</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右栏：规划文档 -->
+        <div class="col-md-6">
+          <div class="card rise h-100" style="--i: 3">
+            <div class="card-header">规划文档（只读，勾选请在自己的编辑器里做）</div>
+            <div class="card-body" id="docList" style="max-height: 62vh; overflow: auto">
+              <p class="text-muted small mb-0">加载中…</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="caption text-end">
+        提示：新增 / 删除 md 请直接在文件夹里操作；你在编辑器里改完，这里点【重新扫描】即可看到。
+      </div>
+    </div>
+
+    <!-- 笔记编辑弹窗 -->
+    <div class="modal fade" id="noteModal" tabindex="-1">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header py-2">
+            <h6 class="modal-title" id="noteModalTitle">新建笔记</h6>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <textarea id="noteText" class="form-control" rows="5"></textarea>
+          </div>
+          <div class="modal-footer py-2">
+            <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button class="btn btn-sm btn-primary" onclick="saveNote()">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 文档查看弹窗 -->
+    <div class="modal fade" id="docModal" tabindex="-1">
+      <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+          <div class="modal-header py-2">
+            <h6 class="modal-title" id="docModalTitle">查看文档</h6>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <pre id="docText" class="small mb-0" style="white-space: pre-wrap"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/api.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+      renderNav("materials");
+
+      let notes = [];
+      let editingId = null;
+      const noteModal = () => bootstrap.Modal.getOrCreateInstance("#noteModal");
+      const docModal = () => bootstrap.Modal.getOrCreateInstance("#docModal");
+
+      // ---------------------------------------------------------- 目录设置
+
+      async function loadSettings() {
+        try {
+          const d = await apiGet("/api/settings");
+          document.getElementById("planDir").value = d.plan_dir;
+          document.getElementById("dirHint").textContent = d.plan_dir_exists
+            ? ""
+            : "该目录不存在，请填写正确路径后保存";
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      async function saveDir() {
+        try {
+          const d = await apiPut("/api/settings", {
+            plan_dir: document.getElementById("planDir").value,
+          });
+          document.getElementById("planDir").value = d.plan_dir;
+          document.getElementById("dirHint").textContent = "已保存";
+          loadDocs();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      // ---------------------------------------------------------- 我的想法
+
+      async function loadNotes() {
+        try {
+          const d = await apiGet("/api/notes");
+          notes = d.items;
+          renderNotes();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      function renderNotes() {
+        const box = document.getElementById("noteList");
+        if (!notes.length) {
+          box.innerHTML = '<p class="text-muted small mb-0">还没有想法，点右上角写一条。</p>';
+          return;
+        }
+        box.innerHTML = notes
+          .map(
+            (n) => `
+            <div class="border rounded p-2 mb-2 glass-panel">
+              <div style="white-space: pre-wrap">${esc(n.content)}</div>
+              <div class="d-flex justify-content-between align-items-center mt-1">
+                <span class="text-muted small">${esc(n.created_at.slice(0, 16).replace("T", " "))}</span>
+                <span>
+                  <button class="btn btn-sm btn-outline-secondary py-0" onclick="openNote(${n.id})">编辑</button>
+                  <button class="btn btn-sm btn-outline-danger py-0" onclick="delNote(${n.id})">删除</button>
+                </span>
+              </div>
+            </div>`
+          )
+          .join("");
+      }
+
+      function openNote(id) {
+        editingId = id || null;
+        const item = notes.find((n) => n.id === id);
+        document.getElementById("noteModalTitle").textContent = item ? "编辑笔记" : "新建笔记";
+        document.getElementById("noteText").value = item ? item.content : "";
+        noteModal().show();
+      }
+
+      async function saveNote() {
+        const content = document.getElementById("noteText").value;
+        try {
+          if (editingId) await apiPut(`/api/notes/${editingId}`, { content });
+          else await apiPost("/api/notes", { content });
+          noteModal().hide();
+          loadNotes();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      async function delNote(id) {
+        if (!confirm("确定删除这条想法？")) return;
+        try {
+          await apiDelete(`/api/notes/${id}`);
+          loadNotes();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      // ---------------------------------------------------------- 规划文档
+
+      async function loadDocs() {
+        const box = document.getElementById("docList");
+        try {
+          const d = await apiGet("/api/docs");
+          document.getElementById("dirHint").textContent = d.message || "";
+          if (!d.docs.length) {
+            box.innerHTML = `<p class="text-muted small mb-0">${esc(
+              d.message || "该目录下没有 .md 文件"
+            )}</p>`;
+            return;
+          }
+          box.innerHTML = d.docs
+            .map(
+              (doc) => `
+              <div class="border rounded p-2 mb-2 glass-panel">
+                <div class="d-flex justify-content-between align-items-center">
+                  <span>${esc(doc.file)}</span>
+                  <button class="btn btn-sm btn-outline-primary py-0" onclick="viewDoc('${esc(
+                    doc.file
+                  )}')">查看</button>
+                </div>
+                <div class="d-flex align-items-center gap-2 mt-1">
+                  <span class="badge ${doc.is_main ? "text-bg-primary" : "text-bg-secondary"}">${esc(
+                    doc.direction
+                  )}${doc.direction_locked ? "（手动）" : ""}</span>
+                  <span class="small text-muted">进度 ${doc.done}/${doc.total}</span>
+                  <select class="form-select form-select-sm w-auto ms-auto"
+                          onchange="setDirection('${esc(doc.file)}', this.value)">
+                    ${directionOptions(doc.direction)}
+                  </select>
+                </div>
+              </div>`
+            )
+            .join("");
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      function directionOptions(current) {
+        const all = ["爬虫", "逆向", "网安渗透", "AI Agent", "未分类"];
+        return all
+          .map(
+            (d) => `<option value="${d}" ${d === current ? "selected" : ""}>${d}</option>`
+          )
+          .join("");
+      }
+
+      async function setDirection(file, direction) {
+        try {
+          await apiPut(`/api/docs/${encodeURIComponent(file)}/direction`, { direction });
+          loadDocs();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      async function viewDoc(file) {
+        try {
+          const d = await apiGet(`/api/docs/${encodeURIComponent(file)}`);
+          document.getElementById("docModalTitle").textContent =
+            `${d.file}　（${d.direction}　进度 ${d.done_count}/${d.task_count}）`;
+          document.getElementById("docText").textContent = d.raw_text;
+          docModal().show();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      loadSettings();
+      loadNotes();
+      loadDocs();
+    </script>
+  </body>
+</html>

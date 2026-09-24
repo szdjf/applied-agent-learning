@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>今日计划 · 每日学习规划系统</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <link href="/static/style.css" rel="stylesheet" />
+  </head>
+  <body data-bg="plan">
+    <div class="container py-4" style="max-width: 900px">
+      <div class="glass-card rise d-flex align-items-center mb-3 px-3 py-2">
+        <h5 class="brand me-auto">每日学习规划系统</h5>
+        <div id="nav"></div>
+      </div>
+
+      <!-- 日期导航 -->
+      <div class="glass-card day-nav rise mb-3" style="--i: 1">
+        <button class="btn btn-sm btn-outline-secondary" onclick="shiftDay(-1)">
+          ← 前一天
+        </button>
+        <div class="day-main">
+          <div class="day-title" id="dayText">----</div>
+          <div class="day-sub" id="statsText"></div>
+        </div>
+        <button class="btn btn-sm btn-outline-secondary" onclick="shiftDay(1)">
+          后一天 →
+        </button>
+      </div>
+
+      <!-- 时长分布（没有任务时整块隐藏，避免一排空进度条占地方） -->
+      <div class="card rise mb-3" id="progressCard" style="--i: 2">
+        <div class="card-body">
+          <div class="stat-row">
+            <span class="stat-label">主线</span>
+            <div class="progress">
+              <div id="mainBar" class="progress-bar bg-main" style="width: 0%"></div>
+            </div>
+            <span class="stat-value" id="mainMin"></span>
+          </div>
+          <div class="stat-row">
+            <span class="stat-label">后路</span>
+            <div class="progress">
+              <div id="sideBar" class="progress-bar bg-side" style="width: 0%"></div>
+            </div>
+            <span class="stat-value" id="sideMin"></span>
+          </div>
+          <div class="stat-row">
+            <span class="stat-label">复习</span>
+            <div class="progress">
+              <div id="reviewBar" class="progress-bar bg-review" style="width: 0%"></div>
+            </div>
+            <span class="stat-value" id="reviewMin"></span>
+          </div>
+          <div class="caption" id="ratioText"></div>
+        </div>
+      </div>
+
+      <!-- 任务列表 -->
+      <div id="taskArea" class="glass-card rise p-3" style="--i: 3">
+        <p class="text-muted small mb-0">加载中…</p>
+      </div>
+
+      <!-- 回写结果 / 生成提示 -->
+      <div id="noticeHost"></div>
+
+      <!-- 生成区（只在"今天"显示） -->
+      <div class="card rise mt-3" id="genArea" style="display: none; --i: 4">
+        <div class="card-body">
+          <div class="action-bar">
+            <label class="col-form-label-sm mb-0" for="hours">可用时长</label>
+            <input
+              id="hours"
+              type="number"
+              step="0.5"
+              min="0.5"
+              max="24"
+              class="form-control form-control-sm"
+              style="width: 88px"
+            />
+            <span class="small text-muted">小时</span>
+            <button class="btn btn-sm btn-outline-primary ms-2" onclick="openAdd()">
+              + 手动添加任务
+            </button>
+            <button class="btn btn-sm btn-primary ms-auto" id="genBtn" onclick="generate()">
+              生成今日计划
+            </button>
+          </div>
+          <div class="hint-line" id="genHint"></div>
+        </div>
+      </div>
+
+      <div class="caption text-end" style="opacity: 0.85">
+        <span id="fileHint"></span>
+      </div>
+    </div>
+
+    <!-- 手动添加任务弹窗 -->
+    <div class="modal fade" id="addModal" tabindex="-1">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header py-2">
+            <h6 class="modal-title">手动添加任务</h6>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <div class="mb-2">
+              <label class="form-label small mb-1">方向</label>
+              <select id="addDir" class="form-select form-select-sm">
+                <option>爬虫</option>
+                <option>逆向</option>
+                <option>网安渗透</option>
+                <option>AI Agent</option>
+                <option>未分类</option>
+              </select>
+            </div>
+            <div class="mb-2">
+              <label class="form-label small mb-1">任务名</label>
+              <input id="addTitle" class="form-control form-control-sm" />
+            </div>
+            <div class="row g-2 mb-2">
+              <div class="col">
+                <label class="form-label small mb-1">时长（分钟）</label>
+                <input id="addMin" type="number" class="form-control form-control-sm" value="45" />
+              </div>
+              <div class="col">
+                <label class="form-label small mb-1">类型</label>
+                <select id="addType" class="form-select form-select-sm">
+                  <option>新学</option>
+                  <option>复习</option>
+                  <option>交叉</option>
+                </select>
+              </div>
+            </div>
+            <div class="mb-1">
+              <label class="form-label small mb-1">理由（可空）</label>
+              <input id="addReason" class="form-control form-control-sm" />
+            </div>
+            <div class="form-text">手动任务没有来源（src），不参与自动回写；重新生成时会被覆盖。</div>
+          </div>
+          <div class="modal-footer py-2">
+            <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button class="btn btn-sm btn-primary" onclick="addTask()">添加</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/api.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+      renderNav("plan");
+
+      const addModal = () => bootstrap.Modal.getOrCreateInstance("#addModal");
+
+      let day = null; // 当前查看的日期
+      let plan = null; // 当前 PlanDetail
+      let suggestedHours = 2; // 由 /api/settings 给出的建议时长
+      let polling = null;
+
+      const pad = (n) => String(n).padStart(2, "0");
+      function fmt(d) {
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      }
+      function hm(min) {
+        if (!min) return "0m";
+        const h = Math.floor(min / 60);
+        return h ? `${h}h${min % 60 ? min % 60 + "m" : ""}` : `${min}m`;
+      }
+
+      // ---------------------------------------------------------- 加载
+
+      async function init() {
+        try {
+          const s = await apiGet("/api/settings");
+          suggestedHours = s.suggested_hours;
+        } catch (e) {
+          /* 拿不到就用默认值，不阻断页面 */
+        }
+        const dates = (await apiGet("/api/plans")).dates;
+        day = dates.includes(fmt(new Date())) ? fmt(new Date()) : dates[0] || fmt(new Date());
+        await load();
+      }
+
+      async function load() {
+        try {
+          plan = await apiGet(`/api/plans/${day}`);
+          render();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      function shiftDay(delta) {
+        const d = new Date(day + "T00:00:00");
+        d.setDate(d.getDate() + delta);
+        day = fmt(d);
+        load();
+      }
+
+      // ---------------------------------------------------------- 渲染
+
+      function render() {
+        document.getElementById("dayText").textContent = plan.date;
+        const s = plan.stats;
+        document.getElementById("statsText").innerHTML = plan.exists
+          ? `<span class="done-badge">完成 ${s.done}/${s.total}</span>`
+          : "这一天还没有计划";
+        // 没有任务时把进度卡整块藏掉，别让三根空进度条白白占着地方
+        document.getElementById("progressCard").style.display = s.total === 0 ? "none" : "";
+        const meta = plan.exists && plan.available_hours
+          ? `可用时长 ${plan.available_hours} 小时 · 生成时间 ${plan.generated_at || ""} · `
+          : "";
+        document.getElementById("fileHint").innerHTML =
+          `${meta}文件位置 <code class="path">plans/${plan.date}.md</code>（可以直接用编辑器改，刷新即可看到）`;
+        document.getElementById("mainMin").textContent = hm(s.minutes_main);
+        document.getElementById("sideMin").textContent = hm(s.minutes_side);
+        document.getElementById("reviewMin").textContent = hm(s.minutes_review);
+        document.getElementById("ratioText").textContent =
+          s.total === 0 ? "" : `主线占比 ${Math.round(s.main_ratio * 100)}%（下限 50%）`;
+
+        renderTasks();
+
+        // 生成区：只有"今天"才有
+        document.getElementById("genArea").style.display = plan.is_today ? "" : "none";
+        if (plan.is_today) {
+          const box = document.getElementById("hours");
+          if (!box.value) box.value = suggestedHours;
+        }
+      }
+
+      function renderTasks() {
+        const area = document.getElementById("taskArea");
+        const groups = [
+          { key: "main", name: "主线", cls: "grp-main" },
+          { key: "side", name: "后路", cls: "grp-side" },
+          { key: "review", name: "复习", cls: "grp-review" },
+        ];
+        let html = "";
+        for (const g of groups) {
+          const list = plan.groups[g.key] || [];
+          if (!list.length) continue;
+          html += `<div class="grp-head ${g.cls}">${g.name}</div>`;
+          html += list.map((t) => taskHtml(t)).join("");
+        }
+        area.innerHTML =
+          html ||
+          `<div class="empty-state">
+             <div class="icon">🗓</div>
+             <div class="title">这一天还没有任务</div>
+             <div class="small">${
+               plan.is_today
+                 ? "填好可用时长，点下面的【生成今日计划】试试。"
+                 : "历史日期只读，不能补生成。"
+             }</div>
+           </div>`;
+
+        syncBarWidths();
+      }
+
+      /* 进度条宽度跟着"剩余可用时间"走，比按最大值归一更直观 */
+      function syncBarWidths() {
+        const s = plan.stats;
+        const maxMin = Math.max(s.minutes_main, s.minutes_side, s.minutes_review, 1);
+        document.getElementById("mainBar").style.width = (s.minutes_main / maxMin) * 100 + "%";
+        document.getElementById("sideBar").style.width = (s.minutes_side / maxMin) * 100 + "%";
+        document.getElementById("reviewBar").style.width = (s.minutes_review / maxMin) * 100 + "%";
+      }
+
+      function taskHtml(t) {
+        const wb = plan.writebacks.find((w) => w.src === t.src) || {};
+        let note = "";
+        if (t.wb) {
+          note = `<span class="wb-tag wb-ok">↳ 已回写：${esc(t.wb)}</span>`;
+        } else if (wb.status === "insufficient") {
+          note = `<span class="wb-tag wb-wait">↳ 还差 ${wb.remaining} 次未排（排够次数后自动回写）</span>`;
+        } else if (wb.status === "failed") {
+          note = `<span class="wb-tag wb-fail">↳ 回写失败：${esc(wb.reason || "")}</span>`;
+        }
+        return `
+          <div class="task-row ${t.checked ? "is-done" : ""}">
+            <input class="form-check-input" type="checkbox" ${t.checked ? "checked" : ""}
+                   aria-label="完成 ${esc(t.title)}"
+                   onchange="toggle(${t.line}, this.checked)" />
+            <div class="flex-grow-1">
+              <div class="task-title">
+                <span class="dir-tag">${esc(t.direction)}</span>${esc(t.title)}
+              </div>
+              <div class="task-meta">
+                ${t.minutes}min${t.src ? `　${esc(t.src)}` : ""}
+              </div>
+              ${t.reason ? `<div class="task-note">↳ ${esc(t.reason)}</div>` : ""}
+              ${note ? `<div class="mt-1">${note}</div>` : ""}
+            </div>
+            <button class="btn btn-sm btn-link text-danger py-0 task-del" onclick="del(${t.line})">
+              删除
+            </button>
+          </div>`;
+      }
+
+      // ---------------------------------------------------------- 交互
+
+      /* 页面内的提示条，替代 alert()——不打断操作，也能一直看见 */
+      function showNotice(kind, html) {
+        document.getElementById("noticeHost").innerHTML =
+          `<div class="notice notice-${kind}">
+             <div>${html}</div>
+             <button class="close" aria-label="关闭"
+                     onclick="this.closest('.notice').remove()">×</button>
+           </div>`;
+      }
+
+      async function toggle(line, checked) {
+        try {
+          const res = await apiPatch(`/api/plans/${day}/tasks/${line}`, { checked });
+          plan = res.plan;
+          render();
+          const wb = res.writebacks[0];
+          if (wb && wb.status === "ok") {
+            showNotice("ok", `已回写：<b>${esc(wb.file)}</b> 第 ${wb.line} 行`);
+          } else if (wb && wb.status === "insufficient") {
+            showNotice("warn", `还差 <b>${wb.remaining}</b> 次未排，暂时不回写规划文档`);
+          } else if (wb && wb.status === "failed") {
+            showNotice("err", `回写失败：${esc(wb.reason || "")}`);
+          }
+        } catch (e) {
+          showError(e);
+          load();
+        }
+      }
+
+      async function del(line) {
+        if (!confirm("删除这条任务？")) return;
+        try {
+          plan = await apiDelete(`/api/plans/${day}/tasks/${line}`);
+          render();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      function openAdd() {
+        document.getElementById("addTitle").value = "";
+        document.getElementById("addReason").value = "";
+        addModal().show();
+      }
+
+      async function addTask() {
+        const body = {
+          direction: document.getElementById("addDir").value,
+          title: document.getElementById("addTitle").value,
+          minutes: parseInt(document.getElementById("addMin").value || "0", 10),
+          task_type: document.getElementById("addType").value,
+          reason: document.getElementById("addReason").value || null,
+        };
+        try {
+          plan = await apiPost(`/api/plans/${day}/tasks`, body);
+          addModal().hide();
+          render();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      // ---------------------------------------------------------- 生成（轮询）
+
+      async function generate() {
+        const hours = parseFloat(document.getElementById("hours").value || "0");
+        if (!(hours > 0)) {
+          showNotice("warn", "请先填今天的可用时长（小时）");
+          document.getElementById("hours").focus();
+          return;
+        }
+        if (plan.exists && !confirm(`这一天已有计划，重新生成会覆盖 plans/${day}.md，继续？`)) {
+          return;
+        }
+        const btn = document.getElementById("genBtn");
+        const hint = document.getElementById("genHint");
+        btn.disabled = true;
+        try {
+          const { job_id } = await apiPost(`/api/plans/${day}/generate`, { available_hours: hours });
+          hint.textContent = "已开始生成…";
+          polling = setInterval(() => poll(job_id, btn, hint), 2000);
+          poll(job_id, btn, hint);
+        } catch (e) {
+          btn.disabled = false;
+          hint.textContent = "";
+          showError(e);
+        }
+      }
+
+      async function poll(jobId, btn, hint) {
+        try {
+          const st = await apiGet(`/api/jobs/${jobId}`);
+          if (st.status === "running") {
+            hint.innerHTML = `<span class="spinner-dot"></span>${esc(st.message)} ${st.step}/${st.total_steps}`;
+            return;
+          }
+          clearInterval(polling);
+          polling = null;
+          btn.disabled = false;
+          hint.textContent = "";
+          if (st.status === "error") {
+            showNotice("err", `生成失败：${esc(st.message)}`);
+            return;
+          }
+          plan = st.result.plan;
+          render();
+          const warns = st.result.warnings || [];
+          let msg = "<b>生成完成。</b>";
+          if (st.result.truncated) msg += "（素材超限，已截断历史计划）";
+          if (st.result.degraded) msg += "（进度分析降级，质量可能下降）";
+          if (warns.length) {
+            msg += `<div class="mt-1">校验与提示：</div><ul>${warns
+              .map((w) => `<li>${esc(w)}</li>`)
+              .join("")}</ul>`;
+          }
+          showNotice(warns.length ? "warn" : "ok", msg);
+        } catch (e) {
+          clearInterval(polling);
+          polling = null;
+          btn.disabled = false;
+          showError(e);
+        }
+      }
+
+      init();
+    </script>
+  </body>
+</html>

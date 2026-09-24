@@ -1,0 +1,644 @@
+"""md 解析与回写 —— 本项目最核心的一个文件。
+
+职责：规划文档解析、每日计划文件读写、勾选、回写定位。
+明确不做：不调大模型、不碰数据库。
+
+格式约定：
+  规划文档行：`- [ ] W1D1 · 配置外置（90min）——说明文字`
+  每日计划行：`- [ ] [爬虫] 配置外置 (90min) <!-- src=爬虫学习路线.md:75 -->`
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import config
+
+# ---------------------------------------------------------------- 正则常量
+
+RE_CHECKBOX = re.compile(r"^(?P<indent>\s*)- \[(?P<mark>[ xX])\] (?P<body>.*)$")
+RE_REPEAT = re.compile(r"（(?P<n>\d+)min\s*×\s*(?P<k>\d+)\s*次）")  # （75min × 2 次）
+RE_MINUTES = re.compile(r"（(?P<n>\d+)min）")
+RE_SRC = re.compile(r"<!--\s*src=(?P<file>[^:>]+):(?P<line>\d+)\s*-->")
+RE_WB = re.compile(r"<!--\s*wb=(?P<file>[^:>]+):(?P<line>\d+)\s*-->")
+RE_PLAN_TASK = re.compile(
+    r"^\s*- \[(?P<mark>[ xX])\] \[(?P<dir>[^\]]+)\] (?P<title>.*?) \((?P<min>\d+)min\)"
+)
+RE_PLAN_HOURS = re.compile(r"^- 可用时长：\s*(?P<h>[\d.]+)")
+RE_PLAN_TIME = re.compile(r"^- 生成时间：\s*(?P<t>.+?)\s*$")
+RE_DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# 尾注分隔符：`——` 之后是解释性文字，不算任务名的一部分
+_SPLIT_NOTE = re.compile(r"[—]{2,}|[—]")
+
+
+class PlanIOError(Exception):
+    """每日计划文件读写失败（行号对不上、当天文件不存在等）。
+
+    main.py 捕获它转成 409 / 400，把中文原因直接给页面。
+    """
+
+
+# ---------------------------------------------------------------- 数据结构
+
+
+@dataclass
+class DocTask:
+    """规划文档里解析出的一条 checkbox 任务。"""
+
+    file: str
+    line: int  # 1-based 行号
+    raw: str  # 原始整行文本（不含换行符）
+    indent: int  # 前导空格数
+    checked: bool
+    text: str  # 去掉 `- [ ]`、剥掉时长标注和尾注后的正文
+    minutes: int | None  # None = 非可执行任务（参考项）
+    repeat: int  # （75min × 2 次）里的 K；普通任务为 1
+
+    @property
+    def executable(self) -> bool:
+        """带时长标注的才是"可执行任务"，会排进每日计划。"""
+        return self.minutes is not None
+
+    @property
+    def src(self) -> str:
+        """`文件名:行号`，写进每日计划的 src 注释里。"""
+        return f"{self.file}:{self.line}"
+
+
+@dataclass
+class PlanTask:
+    """每日计划里的一条任务。"""
+
+    line: int  # 该任务在 plans 文件里的行号（1-based），兼作 task_id
+    checked: bool
+    direction: str
+    title: str
+    minutes: int
+    task_type: str = "新学"  # 新学 / 复习 / 交叉
+    reason: str | None = None  # 下一行 `>` 引用内容
+    src: str | None = None  # 文件名:行号；手动任务为 None
+    wb: str | None = None  # 回写标记 文件名:行号
+    raw: str = ""  # 原始整行（不含换行符）
+
+
+@dataclass
+class WritebackResult:
+    """回写结果，直接给页面显示原因用。"""
+
+    src: str
+    status: str  # ok / pending / insufficient / failed
+    file: str | None = None
+    line: int | None = None
+    reason: str | None = None
+    remaining: int | None = None
+
+
+@dataclass
+class PlanMeta:
+    """每日计划文件头部信息。"""
+
+    available_hours: float | None = None
+    generated_at: str | None = None
+
+
+# ---------------------------------------------------------------- 内部小工具
+
+
+def _clean_text(body: str) -> str:
+    """从 checkbox 正文里剥掉时长标注和破折号尾注，取出任务名。"""
+    body = RE_REPEAT.sub("", body)
+    body = RE_MINUTES.sub("", body)
+    head = _SPLIT_NOTE.split(body, maxsplit=1)[0]
+    return head.strip(" \t·-—:：")
+
+
+def _parse_minutes(body: str) -> tuple[int | None, int]:
+    """解析时长标注，返回 (每次分钟数, K 次)。
+
+    先试 `（75min × 2 次）`，不中再试 `（90min）`——顺序反了会把 K 次任务
+    误解析成 75min / K=1。
+    """
+    m = RE_REPEAT.search(body)
+    if m:
+        return int(m.group("n")), int(m.group("k"))
+    m = RE_MINUTES.search(body)
+    if m:
+        return int(m.group("n")), 1
+    return None, 1
+
+
+def parse_src(src: str | None) -> tuple[str, int] | None:
+    """把 `文件名:行号` 拆成 (文件名, 行号)；格式不对返回 None。"""
+    if not src or ":" not in src:
+        return None
+    filename, _, line_str = src.rpartition(":")
+    if not filename or not line_str.strip().isdigit():
+        return None
+    return filename.strip(), int(line_str)
+
+
+def plan_path(day: str) -> Path:
+    """每日计划文件路径：plans/{date}.md。"""
+    return config.PLANS_DIR / f"{day}.md"
+
+
+def group_of(direction: str, task_type: str) -> str:
+    """任务属于页面哪一组：main / side / review。
+
+    分组看 task_type 优先（复习单独成组），否则看 direction。
+    未分类的方向归到 side，避免任务在页面上消失。
+    """
+    if task_type == "复习":
+        return "review"
+    if direction in config.MAIN_DIRECTIONS:
+        return "main"
+    return "side"
+
+
+def guess_direction(filename: str) -> str:
+    """按文件名关键词推断方向；都匹配不上返回"未分类"。"""
+    for direction, keywords in config.DIRECTION_KEYWORDS:
+        if any(k in filename for k in keywords):
+            return direction
+    return config.DEFAULT_DIRECTION
+
+
+def scan_docs(plan_dir: Path) -> list[Path]:
+    """扫描目录下所有 .md 规划文档（按文件名排序）。不存在的目录返回空列表。"""
+    if not plan_dir or not plan_dir.exists():
+        return []
+    return sorted(p for p in plan_dir.glob("*.md") if p.is_file())
+
+
+# ---------------------------------------------------------------- 规划文档解析
+
+
+def parse_doc(path: Path) -> list[DocTask]:
+    """解析一份规划文档，返回全部 checkbox 任务（含参考项，用 executable 区分）。
+
+    输入：md 文件路径。
+    输出：DocTask 列表（按行号升序）。
+    失败时：文件不存在 → 抛 FileNotFoundError；编码/权限问题 → 抛 OSError。
+    """
+    text = path.read_text(encoding="utf-8")
+    tasks: list[DocTask] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        m = RE_CHECKBOX.match(line)
+        if not m:
+            continue
+        body = m.group("body")
+        minutes, repeat = _parse_minutes(body)
+        indent = len(m.group("indent"))
+        tasks.append(
+            DocTask(
+                file=path.name,
+                line=idx,
+                raw=line,
+                indent=indent,
+                checked=m.group("mark").lower() == "x",
+                text=_clean_text(body),
+                minutes=minutes,
+                repeat=repeat,
+            )
+        )
+    return tasks
+
+
+def doc_progress(tasks: list[DocTask]) -> tuple[int, int]:
+    """返回 (已完成数, 可执行任务总数)。
+
+    只数带时长标注的——参考项（能力清单 / 验收标准）不进分母，否则进度永远难看。
+    """
+    todo = [t for t in tasks if t.executable]
+    return sum(1 for t in todo if t.checked), len(todo)
+
+
+def _similar(a: str, b: str) -> bool:
+    """宽松比较两个任务名是否指同一条（模型可能略微改写标题）。"""
+    x = _clean_text(a).replace(" ", "")
+    y = _clean_text(b).replace(" ", "")
+    if not x or not y:
+        return False
+    return x == y or x in y or y in x
+
+
+def resolve_doc_ref(
+    plan_dir: Path, src: str, hint: str | None = None
+) -> tuple[DocTask | None, str | None]:
+    """把 `文件名:行号` 定位成真实的 DocTask。
+
+    输入：规划文档目录、src 字符串、hint（计划里的任务标题，用于校验和补偿搜索）。
+    输出：(DocTask, None) 或 (None, 失败原因)。
+    定位顺序（需求 6.1）：
+      1. 按行号取，hint 非空时校验这一行是否还是原来那条
+      2. 校验不过 → 全文按 hint 搜索：命中 1 处用，多处/未命中则放弃
+    """
+    parsed = parse_src(src)
+    if not parsed:
+        return None, "来源格式不对"
+    filename, line_no = parsed
+
+    path = plan_dir / filename
+    if not path.exists():
+        return None, f"文件不存在：{filename}"
+
+    tasks = parse_doc(path)
+    by_line = {t.line: t for t in tasks}
+    target = by_line.get(line_no)
+
+    if target is not None and (hint is None or _similar(target.text, hint)):
+        return target, None
+
+    if hint is None:
+        return None, f"第 {line_no} 行不是可执行任务条目"
+
+    # 行号错位 → 按任务名全文搜索补偿
+    matched = [t for t in tasks if _similar(t.text, hint)]
+    if len(matched) == 1:
+        return matched[0], None
+    if len(matched) > 1:
+        return None, "匹配到多行，请手动处理"
+    return None, "这条任务在文件里已不存在"
+
+
+# ---------------------------------------------------------------- 每日计划：读
+
+
+def read_plan(day: str) -> str | None:
+    """读 plans/{date}.md 原文；文件不存在返回 None。"""
+    path = plan_path(day)
+    if not path.exists():
+        return None
+    return path.read_text(encoding="utf-8")
+
+
+def parse_plan_meta(text: str) -> PlanMeta:
+    """从计划文件头部解析「可用时长 / 生成时间」。"""
+    meta = PlanMeta()
+    for line in text.splitlines()[:10]:
+        m = RE_PLAN_HOURS.match(line)
+        if m:
+            meta.available_hours = float(m.group("h"))
+            continue
+        m = RE_PLAN_TIME.match(line)
+        if m:
+            meta.generated_at = m.group("t")
+    return meta
+
+
+def parse_plan(text: str) -> list[PlanTask]:
+    """解析每日计划文本，返回任务列表（行号升序）。
+
+    不合规的行直接跳过，不报错——你手动编辑过格式我也不能崩。
+    理由行：任务行下面连续的 `>` 引用，取第一条作为 reason。
+    """
+    lines = text.splitlines()
+    tasks: list[PlanTask] = []
+    for idx, line in enumerate(lines):
+        m = RE_PLAN_TASK.match(line)
+        if not m:
+            continue
+        reason = None
+        for follow in lines[idx + 1 :]:
+            if follow.strip().startswith(">"):
+                reason = follow.strip().lstrip(">").strip()
+                break
+            if follow.strip():
+                break
+        src_m = RE_SRC.search(line)
+        wb_m = RE_WB.search(line)
+        tasks.append(
+            PlanTask(
+                line=idx + 1,
+                checked=m.group("mark").lower() == "x",
+                direction=m.group("dir").strip(),
+                title=m.group("title").strip(),
+                minutes=int(m.group("min")),
+                task_type=_guess_task_type(line, reason),
+                reason=reason,
+                src=f"{src_m.group('file').strip()}:{src_m.group('line')}" if src_m else None,
+                wb=f"{wb_m.group('file').strip()}:{wb_m.group('line')}" if wb_m else None,
+                raw=line,
+            )
+        )
+    return tasks
+
+
+def _guess_task_type(raw_line: str, reason: str | None) -> str:
+    """从行内容推断任务类型。
+
+    推荐写法是标题里带「复习：」，历史计划里也这样；找不到就当新学。
+    复习任务固定 15-20min，可作为兜底判据。
+    """
+    if "复习" in raw_line or (reason and reason.startswith("复习")):
+        return "复习"
+    return "新学"
+
+
+def list_plan_dates() -> list[str]:
+    """列出 plans/ 下所有日期（倒序）。只认 YYYY-MM-DD.md，忽略其他文件。"""
+    if not config.PLANS_DIR.exists():
+        return []
+    dates = [p.stem for p in config.PLANS_DIR.glob("*.md") if RE_DATE_NAME.match(p.stem)]
+    return sorted(dates, reverse=True)
+
+
+def read_profile() -> str:
+    """读 profile.md 全文；不存在返回空串并打印警告。"""
+    if not config.PROFILE_FILE.exists():
+        print("[警告] 未找到 profile.md，提示词的【全局设置】段将为空，规划质量会下降")
+        return ""
+    return config.PROFILE_FILE.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 每日计划：写
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """原子写入：先写 .tmp 再 replace，避免半截文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def render_task_line(task: PlanTask) -> str:
+    """把一条任务渲染成 md 行（生成和手动添加共用，保证格式唯一）。"""
+    mark = "x" if task.checked else " "
+    line = f"- [{mark}] [{task.direction}] {task.title} ({task.minutes}min)"
+    if task.src:
+        line += f" <!-- src={task.src} -->"
+    if task.wb:
+        line += f" <!-- wb={task.wb} -->"
+    return line
+
+
+def render_plan(day: str, hours: float, tasks: list[PlanTask]) -> str:
+    """把任务列表渲染成完整计划文本。
+
+    输入：日期、可用小时数、任务列表（已排好序）。
+    输出：md 文本。空分组不输出小节标题。
+    """
+    out = [
+        f"# {day} 学习计划",
+        "",
+        f"- 可用时长：{hours:.1f} 小时",
+        f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "",
+    ]
+    for key, name in (("main", "主线"), ("side", "后路"), ("review", "复习")):
+        group = [t for t in tasks if group_of(t.direction, t.task_type) == key]
+        if not group:
+            continue
+        out += [f"## {name}", ""]
+        for t in group:
+            out.append(render_task_line(t))
+            if t.reason:
+                out.append(f"  > {t.reason}")
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def write_plan(day: str, text: str) -> None:
+    """原子写入 plans/{date}.md（已存在则覆盖，对应 F15）。"""
+    _atomic_write(plan_path(day), text)
+
+
+def _read_plan_lines(day: str) -> list[str]:
+    """读计划文件的行列表；文件不存在抛 PlanIOError。"""
+    text = read_plan(day)
+    if text is None:
+        raise PlanIOError(f"当天还没有计划文件：plans/{day}.md")
+    return text.splitlines()
+
+
+def toggle_plan_task(day: str, line: int) -> PlanTask:
+    """翻转某行的勾选态，写回文件，返回改后的任务。
+
+    输入：日期、1-based 行号。
+    失败时：行号越界 / 该行不是任务行 → PlanIOError（页面提示刷新）。
+    """
+    lines = _read_plan_lines(day)
+    if line < 1 or line > len(lines):
+        raise PlanIOError("文件已被修改，请刷新页面")
+    raw = lines[line - 1]
+    m = RE_PLAN_TASK.match(raw)
+    if not m:
+        raise PlanIOError("这一行已经不是任务了，请刷新页面")
+    mark = " " if m.group("mark").lower() == "x" else "x"
+    # 只替换方括号里那一个字符，缩进和后面的 src / wb 注释原样保留
+    lines[line - 1] = raw[: m.start("mark")] + mark + raw[m.end("mark") :]
+    _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+    for task in parse_plan("\n".join(lines)):
+        if task.line == line:
+            return task
+    raise PlanIOError("这一行已经不是任务了，请刷新页面")
+
+
+def delete_plan_task(day: str, line: int) -> None:
+    """删除该任务行 + 紧随其后的理由行（`>` 引用）。"""
+    lines = _read_plan_lines(day)
+    if line < 1 or line > len(lines) or not RE_PLAN_TASK.match(lines[line - 1]):
+        raise PlanIOError("文件已被修改，请刷新页面")
+
+    end = line  # 要删掉的行号区间 [line, end]
+    while end < len(lines) and lines[end].strip().startswith(">"):
+        end += 1
+    del lines[line - 1 : end]
+    _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+
+def append_plan_task(day: str, task: PlanTask) -> PlanTask:
+    """把一条任务插进正确分组，返回带真实行号的任务。
+
+    分组顺序：主线 → 后路 → 复习。目标分组不存在就在文件末尾新建。
+    失败时：当天还没有计划文件 → PlanIOError。
+    """
+    lines = _read_plan_lines(day)
+    key = group_of(task.direction, task.task_type)
+    name = {"main": "主线", "side": "后路", "review": "复习"}[key]
+
+    header_idx = None
+    for i, line in enumerate(lines):
+        if line.strip() in (f"## {name}", f"## {name} "):
+            header_idx = i
+            break
+
+    task_block = [render_task_line(task)]
+    if task.reason:
+        task_block.append(f"  > {task.reason}")
+
+    if header_idx is None:
+        # 没有这个分组 → 在文件末尾新建（补一个空行分隔）
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [f"## {name}", ""] + task_block
+    else:
+        # 分组内最后一个任务行的下一位（跳过理由行）
+        end = header_idx + 1
+        for i in range(header_idx + 1, len(lines)):
+            if lines[i].startswith("## "):
+                break
+            end = i + 1
+        while end > header_idx + 1 and not lines[end - 1].strip():
+            end -= 1  # 回退掉分组末尾的空行，插在最后一条任务后面
+        lines[end:end] = task_block
+
+    _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+    # 重新解析拿到真实行号
+    for t in parse_plan("\n".join(lines)):
+        if t.title == task.title and t.direction == task.direction:
+            return t
+    raise PlanIOError("任务写入失败，请刷新页面重试")
+
+
+# ---------------------------------------------------------------- 回写
+
+
+@dataclass
+class _Ref:
+    """某条计划任务对同一个 src 的一次引用。"""
+
+    day: str
+    line: int
+    checked: bool
+    wb: str | None = None
+
+
+def _collect_refs(src: str) -> list[_Ref]:
+    """扫描 plans/ 下全部文件，收集所有引用该 src 的任务行。"""
+    refs: list[_Ref] = []
+    for day in list_plan_dates():
+        text = read_plan(day) or ""
+        for t in parse_plan(text):
+            if t.src == src:
+                refs.append(_Ref(day=day, line=t.line, checked=t.checked, wb=t.wb))
+    return refs
+
+
+def _annotate_wb(refs: list[_Ref], src: str) -> None:
+    """给引用该 src 的 plan 行末尾追加 `<!-- wb=src -->`（已有则不重复写）。"""
+    by_day: dict[str, list[_Ref]] = {}
+    for ref in refs:
+        by_day.setdefault(ref.day, []).append(ref)
+
+    for day, day_refs in by_day.items():
+        lines = _read_plan_lines(day)
+        changed = False
+        for ref in day_refs:
+            if ref.wb == src:
+                continue
+            idx = ref.line - 1
+            if idx < 0 or idx >= len(lines) or not RE_PLAN_TASK.match(lines[idx]):
+                continue
+            lines[idx] = f"{lines[idx]} <!-- wb={src} -->"
+            changed = True
+        if changed:
+            _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+
+def writeback(
+    plan_dir: Path, src: str, hint: str | None = None, dry_run: bool = False
+) -> WritebackResult:
+    """执行回写判定与写入（需求 6.2）。
+
+    输入：规划文档目录、src（文件名:行号）、hint（计划里的任务标题，定位用）、
+          dry_run（只判定不落盘，页面展示状态时用）。
+    输出：WritebackResult，status ∈ ok / pending / insufficient / failed。
+    失败时：不抛异常——定位不到就返回 failed + reason，宁可不动也不改错。
+    """
+    # 0. 来源文件和格式先看一眼：文件都没了就别谈次数了，直接给明确原因
+    parsed = parse_src(src)
+    if not parsed:
+        return WritebackResult(src=src, status="failed", reason="来源格式不对")
+    if not (plan_dir / parsed[0]).exists():
+        return WritebackResult(src=src, status="failed", reason=f"文件不存在：{parsed[0]}")
+
+    # 1. 从 src 指向的原文解析 K 次（拿不到就按 K=1 处理，后面定位会给出原因）
+    doc_task, _ = resolve_doc_ref(plan_dir, src)
+    k = doc_task.repeat if doc_task else 1
+
+    # 2. 收集所有引用同一个 src 的当日任务行
+    refs = _collect_refs(src)
+    if len(refs) < k:
+        return WritebackResult(
+            src=src,
+            status="insufficient",
+            remaining=k - len(refs),
+            reason=f"还差 {k - len(refs)} 次未排",
+        )
+
+    # 3/4. 还有没勾完的 → 不回写
+    if any(not r.checked for r in refs):
+        return WritebackResult(src=src, status="pending")
+
+    # 5. 全部满足 → 定位并改写规划文档
+    target, reason = resolve_doc_ref(plan_dir, src, hint)
+    if target is None:
+        return WritebackResult(src=src, status="failed", reason=reason)
+
+    if dry_run:  # 只看状态，不落盘（页面展示用）
+        return WritebackResult(src=src, status="ok", file=target.file, line=target.line)
+
+    if not target.checked:  # 幂等：已经是 - [x] 就不再写文件
+        _check_doc_line(plan_dir / target.file, target.line)
+    _annotate_wb(refs, src)
+
+    return WritebackResult(
+        src=src, status="ok", file=target.file, line=target.line, reason=None
+    )
+
+
+def _check_doc_line(path: Path, line: int) -> None:
+    """把规划文档第 line 行从 `- [ ]` 改成 `- [x]`（保留缩进和内容）。"""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if line < 1 or line > len(lines):
+        raise PlanIOError("目标行号已越界，请刷新页面")
+    raw = lines[line - 1]
+    m = RE_CHECKBOX.match(raw)
+    if not m:
+        raise PlanIOError("目标行已不是任务条目，请刷新页面")
+    lines[line - 1] = f"{m.group('indent')}- [x] {m.group('body')}"
+    _atomic_write(path, "\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------------------- 自测入口
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("mdio 自测：解析规划文档")
+    print("=" * 70)
+
+    for path in scan_docs(config.DEFAULT_PLAN_DIR):
+        tasks = parse_doc(path)
+        done, total = doc_progress(tasks)
+        print(f"\n[{path.name}] 进度 {done}/{total}，checkbox 共 {len(tasks)} 条")
+        for t in tasks:
+            flag = "x" if t.checked else " "
+            mins = f"{t.minutes}min" + (f" × {t.repeat}次" if t.repeat > 1 else "")
+            if not t.executable:
+                mins = "参考项"
+            print(f"  L{t.line:>3} [{flag}] {mins:<14} {t.text[:44]}")
+
+    print("\n" + "=" * 70)
+    print("mdio 自测：解析已有每日计划")
+    print("=" * 70)
+
+    dates = list_plan_dates()
+    if not dates:
+        print("plans/ 下还没有任何计划文件（正常，还没生成过）")
+    for day in dates:
+        text = read_plan(day) or ""
+        meta = parse_plan_meta(text)
+        tasks = parse_plan(text)
+        print(f"\n[{day}] 可用 {meta.available_hours}h，生成于 {meta.generated_at}，{len(tasks)} 条")
+        for t in tasks:
+            flag = "x" if t.checked else " "
+            print(
+                f"  L{t.line:>3} [{flag}] [{t.direction}] {t.title} "
+                f"({t.minutes}min/type={t.task_type}) src={t.src} wb={t.wb}"
+            )
