@@ -86,7 +86,7 @@ class PlanTaskView(BaseModel):
 
 class WritebackView(BaseModel):
     src: str
-    status: str  # ok / pending / insufficient / failed
+    status: str  # ok / reverted / pending / insufficient / failed
     file: str | None = None
     line: int | None = None
     reason: str | None = None

@@ -88,7 +88,7 @@ class WritebackResult:
     """回写结果，直接给页面显示原因用。"""
 
     src: str
-    status: str  # ok / pending / insufficient / failed
+    status: str  # ok / reverted / pending / insufficient / failed
     file: str | None = None
     line: int | None = None
     reason: str | None = None
@@ -584,13 +584,69 @@ def writeback(
     if dry_run:  # 只看状态，不落盘（页面展示用）
         return WritebackResult(src=src, status="ok", file=target.file, line=target.line)
 
-    if not target.checked:  # 幂等：已经是 - [x] 就不再写文件
-        _check_doc_line(plan_dir / target.file, target.line)
-    _annotate_wb(refs, src)
+    if target.checked:
+        # 幂等：已经是 - [x] 就不再写文件。这时也**不留 wb 标记**——
+        # 分不清这个勾是程序早先盖的还是你自己在编辑器里勾的，
+        # 留了标记，将来取消勾选就会把你自己勾的进度误伤掉（见 revert_writeback）。
+        return WritebackResult(
+            src=src,
+            status="ok",
+            file=target.file,
+            line=target.line,
+            reason="规划文档该行本来就是完成状态，未改动",
+        )
+
+    _check_doc_line(plan_dir / target.file, target.line)
+    _annotate_wb(refs, src)  # wb 标记 = "这个勾是程序盖的章"，撤销时靠它判断
 
     return WritebackResult(
         src=src, status="ok", file=target.file, line=target.line, reason=None
     )
+
+
+def _remove_wb(src: str) -> None:
+    """把所有引用该 src 的 plan 行末尾的 `<!-- wb=... -->` 标记去掉（_annotate_wb 的逆操作）。"""
+    by_day: dict[str, list[_Ref]] = {}
+    for ref in _collect_refs(src):
+        if ref.wb:
+            by_day.setdefault(ref.day, []).append(ref)
+
+    for day, day_refs in by_day.items():
+        lines = _read_plan_lines(day)
+        changed = False
+        for ref in day_refs:
+            idx = ref.line - 1
+            if idx < 0 or idx >= len(lines):
+                continue
+            lines[idx] = RE_WB.sub("", lines[idx]).rstrip()
+            changed = True
+        if changed:
+            _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+
+def revert_writeback(plan_dir: Path, src: str) -> WritebackResult:
+    """撤销回写：取消勾选时把规划文档里被程序盖的 `- [x]` 改回 `- [ ]`。
+
+    输入：规划文档目录、src（文件名:行号，取自 plan 行的 wb 标记）。
+    输出：WritebackResult，status ∈ reverted / failed。
+    判定依据：plan 行末尾的 `<!-- wb=... -->`。有它才说明这个完成态是程序写的，
+    才敢撤回；没有就不动，免得抹掉你自己在编辑器里勾的进度。
+    """
+    if not parse_src(src):
+        return WritebackResult(src=src, status="failed", reason="来源格式不对")
+
+    target, reason = resolve_doc_ref(plan_dir, src)
+    if target is None:
+        return WritebackResult(src=src, status="failed", reason=reason)
+
+    try:
+        if target.checked:
+            _uncheck_doc_line(plan_dir / target.file, target.line)
+    except PlanIOError as e:
+        return WritebackResult(src=src, status="failed", reason=str(e))
+
+    _remove_wb(src)
+    return WritebackResult(src=src, status="reverted", file=target.file, line=target.line)
 
 
 def _check_doc_line(path: Path, line: int) -> None:
@@ -603,6 +659,19 @@ def _check_doc_line(path: Path, line: int) -> None:
     if not m:
         raise PlanIOError("目标行已不是任务条目，请刷新页面")
     lines[line - 1] = f"{m.group('indent')}- [x] {m.group('body')}"
+    _atomic_write(path, "\n".join(lines) + "\n")
+
+
+def _uncheck_doc_line(path: Path, line: int) -> None:
+    """把规划文档第 line 行从 `- [x]` 改回 `- [ ]`（保留缩进和内容）。"""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if line < 1 or line > len(lines):
+        raise PlanIOError("目标行号已越界，请刷新页面")
+    raw = lines[line - 1]
+    m = RE_CHECKBOX.match(raw)
+    if not m:
+        raise PlanIOError("目标行已不是任务条目，请刷新页面")
+    lines[line - 1] = f"{m.group('indent')}- [ ] {m.group('body')}"
     _atomic_write(path, "\n".join(lines) + "\n")
 
 

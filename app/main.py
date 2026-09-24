@@ -494,7 +494,12 @@ def toggle_task(
     if task.checked and task.src:
         wb = mdio.writeback(plan_dir, task.src, task.title)
         writebacks.append(_wb_view(wb))
-        # 回写可能给该行追加了 <!-- wb=... -->，重新读一次拿最新状态
+    elif not task.checked and current.wb:
+        # 取消勾选：只有这一行带 wb 标记（说明规划文档的完成态是程序盖的）才撤销回写
+        writebacks.append(_wb_view(mdio.revert_writeback(plan_dir, current.wb)))
+
+    if writebacks:
+        # 回写 / 撤销都可能改了这一行（追加或去掉 <!-- wb=... -->），重新读一次拿最新状态
         task = next(
             (t for t in mdio.parse_plan(mdio.read_plan(date) or "") if t.line == line), task
         )

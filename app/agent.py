@@ -157,17 +157,34 @@ def call_llm(messages: list[dict], json_mode: bool = True) -> str:
 RE_JSON_FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$")
 
 
-def parse_json_reply(text: str) -> dict | None:
-    """把模型回复解析成 dict：先剥掉可能存在的 ```json 围栏，再 json.loads。
-
-    失败返回 None（由调用方决定重试）。
-    """
-    cleaned = RE_JSON_FENCE.sub("", text.strip())
+def _loads_json_obj(text: str) -> dict | None:
+    """剥掉可能的 ```json 围栏后 json.loads，要求顶层是对象；否则 None。"""
     try:
-        data = json.loads(cleaned)
+        data = json.loads(RE_JSON_FENCE.sub("", text.strip()))
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def parse_json_reply(text: str) -> dict | None:
+    """把模型回复解析成 dict。失败返回 None（由调用方决定重试）。
+
+    实测 glm-4-flash 会把 JSON 塞进 {"answer": ...} 里，而且值有两种形状：
+    被转义的字符串，或者已经解析好的对象。两种都要拆。
+    只拆一层，再深说明模型已经跑偏了，拆下去也没意义。
+    """
+    data = _loads_json_obj(text)
+    if data is not None:
+        for key in ("answer", "content", "result"):
+            inner = data.get(key)
+            # 实测两种形状都出现过：值是字符串，也可能是已经解析好的对象
+            if isinstance(inner, dict):
+                return inner
+            if isinstance(inner, str):
+                inner_data = _loads_json_obj(inner)
+                if inner_data is not None:
+                    return inner_data
+    return data
 
 
 def call_llm_json(messages: list[dict]) -> dict:
@@ -194,12 +211,14 @@ HARD_CONSTRAINTS = """1. 主线每天必须出现，且主线（爬虫+逆向）
 8. AI Agent 前期是独立开发任务（调通 API / function calling / 记忆 / 工作流），不要强行和逆向绑定
 9. 防遗忘复习：从最近 7 天已完成任务里挑 1~2 项隔了几天没碰的，安排 15~20 分钟
 10. 交叉训练：每隔几天安排一条"后路服务主线"的任务（AI Agent 前期除外）
-11. 不许发明：任务只能从我的规划文档已有的任务项中挑选和排序，不得编造文档里不存在的主题；每条任务必须给出 src（文件名:行号）。例外：复习任务从最近 7 天历史里挑，src 可为 null，但必须在 reason 里说明"""
+11. 不许发明：任务只能从我的规划文档已有的任务项中挑选和排序，不得编造文档里不存在的主题；每条任务必须给出 src（文件名:行号）。例外：复习任务从最近 7 天历史里挑，src 可为 null，但必须在 reason 里说明
+12. 时长要用满——当天任务总时长应尽量接近今日可用时长（但不超出）。排完还有 ≥15 分钟剩余、且文档里仍有未完成任务时，必须继续补（优先补主线），不要只排一两条就交差"""
 
 FORMAT_RULES = """- 只挑文档里**带（Nmin）标注**且**未完成**（`- [ ]`）的条目；不带时长标注的是参考项（能力清单/验收标准/自缚规则），**不要排**
 - 时长一律取文档标注值，不要自己编
 - 带 `（Nmin × K 次）` 的任务请**按一次 Nmin 报价，不要自己复制成多条**（由程序决定当天排几次）
 - 单条任务不超过 120 分钟；一天总数不超过 6 条；总时长不得超过今日可用时长
+- **要把可用时长用满**：排完后若剩余额度 ≥ 15 分钟，就继续从文档里挑未完成任务补上（优先主线），直到用满 6 条上限、或文档里确实没有可排的条目为止。只排一两条就走人是不合格的
 - 复习类任务：`task_type` 填"复习"，`title` 以"复习："开头，时长 15~20 分钟，`src` 可为 null
 - 同一天主线要连续推进，不要跳着排
 
@@ -245,6 +264,7 @@ STEP3_TASK = """请复核上面的候选任务，逐条检查并修正：
 5. 有没有重复安排文档里 - [x] 已完成的任务？有就去掉
 6. 有没有从最近 7 天里挑 1~2 项久未碰的复习（15~20 分钟）？没有就补上
 7. 每条任务的 src 是否真实存在且有（Nmin）标注？
+8. 总时长是不是明显少于今日可用时长？如果还剩 ≥15 分钟、且文档里还有未完成任务，补上（优先主线）
 
 只输出修正后的 JSON（结构同前，不要解释）。"""
 
@@ -444,6 +464,9 @@ def validate(
     )
     warnings.extend(rebalance_warnings)
 
+    # 第 12 条：排不满时长就从主线池继续补（放在回退重排之后，先保证比例再补量）
+    candidates = _fill_budget(candidates, budget, main_pool or [], warnings)
+
     return _sort_candidates(candidates), warnings
 
 
@@ -519,6 +542,48 @@ def _apply_rebalance(
         main, others, main_pool, int(round(available_hours * 60))
     )
     return main + others, warnings
+
+
+def _fill_budget(
+    candidates: list[Candidate],
+    budget: int,
+    main_pool: list[Candidate],
+    warnings: list[str],
+) -> list[Candidate]:
+    """第 12 条：时长没排满 → 从主线备胎池补任务，直到用满或池子空。
+
+    模型经常只排一两条就走人（实测提示词里写"要用满"不管用），所以走和 rebalance_main
+    同一套办法：只拿文档里真实存在的未完成任务补位，绝不编造。
+    模型给的一条都没通过校验（candidates 为空）时也照样补——文档里有活就得排出来，
+    否则"文件即真源"就白设计了。补进来的全是主线，占比自然满足。
+    """
+    used = sum(c.minutes for c in candidates)
+    if used >= budget - config.FILL_GAP_MINUTES:
+        return candidates
+
+    used0 = used
+    used_src = {c.src for c in candidates if c.src}
+    out = list(candidates)
+    added: list[Candidate] = []
+    for c in main_pool:
+        if not c.src or c.src in used_src:
+            continue
+        if len(out) >= config.MAX_TASKS_PER_DAY:
+            break
+        if used + c.minutes > budget:
+            continue
+        out.append(c)
+        used_src.add(c.src)
+        added.append(c)
+        used += c.minutes
+    if added:
+        head = (
+            f"模型没给出可用任务，已按文档顺序补入 {len(added)} 条主线任务："
+            if used0 == 0
+            else f"今日只排了 {used0} 分钟（可用 {budget} 分钟），已从主线文档补入："
+        )
+        warnings.append(head + "、".join(c.title for c in added))
+    return out
 
 
 def rebalance_main(
@@ -665,25 +730,28 @@ def generate_plan(
     raw, extra = select_tasks(mat, available_hours, snapshot)
     result.warnings.extend(extra)
 
-    # 第 3 步：可行性自检（失败就用第 2 步结果）
+    # 第 3 步：可行性自检（失败或返回空就用第 2 步结果，但必须让你看见）
     notify(3, "正在做可行性自检…")
     try:
-        raw = self_check(mat, available_hours, snapshot, raw)
+        checked = self_check(mat, available_hours, snapshot, raw)
     except AgentError as e:
         result.warnings.append(f"可行性自检失败，直接采用候选结果：{e}")
+    else:
+        if checked:
+            raw = checked
+        else:
+            result.warnings.append("可行性自检没有返回有效任务，已直接采用候选结果")
 
     # 第 4 步：代码闸门（永不失败）
-    accepted, warnings = validate(
-        plan_dir,
-        raw,
-        available_hours,
-        directions,
-        collect_main_pool(plan_dir, directions),
-    )
+    pool = collect_main_pool(plan_dir, directions)
+    accepted, warnings = validate(plan_dir, raw, available_hours, directions, pool)
     result.warnings.extend(warnings)
 
     if not accepted:
-        result.warnings.append("文档里没有可执行任务，请给任务补上（Nmin）时长标注")
+        # 走到这里说明主线池也没得补了（_fill_budget 会先兜底），所以基本只剩"文档里真没有"
+        if raw:
+            result.warnings.append("模型给的任务一条都没通过校验（原因见上）")
+        result.warnings.append("文档里没有可排的任务，请给规划文档里的任务补上（Nmin）时长标注")
 
     result.tasks = build_plan_tasks(accepted, available_hours)
     return result

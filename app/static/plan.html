@@ -319,11 +319,14 @@
           plan = res.plan;
           render();
           const wb = res.writebacks[0];
-          if (wb && wb.status === "ok") {
+          if (!wb) return;
+          if (wb.status === "ok") {
             showNotice("ok", `已回写：<b>${esc(wb.file)}</b> 第 ${wb.line} 行`);
-          } else if (wb && wb.status === "insufficient") {
+          } else if (wb.status === "reverted") {
+            showNotice("warn", `已撤销回写：<b>${esc(wb.file)}</b> 第 ${wb.line} 行改回未完成`);
+          } else if (wb.status === "insufficient") {
             showNotice("warn", `还差 <b>${wb.remaining}</b> 次未排，暂时不回写规划文档`);
-          } else if (wb && wb.status === "failed") {
+          } else if (wb.status === "failed") {
             showNotice("err", `回写失败：${esc(wb.reason || "")}`);
           }
         } catch (e) {

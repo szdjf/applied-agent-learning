@@ -63,6 +63,7 @@ MAIN_RATIO_MIN = 0.50  # 主线时长占比下限（需求 7.4 第 1 条）
 MAX_TASKS_PER_DAY = 6  # 单日任务条数上限
 MAX_TASK_MINUTES = 120  # 单条任务时长上限
 REVIEW_MINUTES = (15, 20)  # 复习任务时长区间
+FILL_GAP_MINUTES = 15  # 剩余额度超过这个数就继续补任务（需求 7.4 第 12 条）
 
 # 仅用于提示词文案；代码不做周配额校验（见 ENABLE_WEEKLY_QUOTA_CHECK）
 WEEKLY_QUOTA = {
