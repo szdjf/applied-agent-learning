@@ -34,7 +34,8 @@
 - **强制接地，不编内容**——每条任务必须带上 `src`（从哪份文档哪一行拆出来的），程序会校验真实性。模型编造的学习主题从结构上进不来。
 - **只有带时长标注的任务才排**——`（90min）` 才进计划；能力清单、验收标准这类 `- [ ]` 是参考项，不会被误排成今日任务。
 - **自动回写**——某条大任务拆出的当日任务全做完，程序自动把规划文档里那行改成 `- [x]`，并在页面显示"已回写：xxx.md 第 N 行"。
-- **小模型也能用**——针对 `glm-4-flash` 的弱点（无记忆、优先级权衡弱、易幻觉）做了三层加固：两层固定锚点（`profile.md` + 进度快照）、三步管线、代码硬校验闸门。模型免费，多调几次无成本。
+- **小模型也能用**——针对小模型的弱点（无记忆、优先级权衡弱、易幻觉）做了三层加固：两层固定锚点（`profile.md` + 进度快照）、三步管线、代码硬校验闸门。
+- **模型随便换**——右上角【模型】按钮里选智谱 GLM / DeepSeek / 自定义中转站，填地址 + 模型名 + Key 就行，还带【测试连接】验通。
 
 ---
 
@@ -64,11 +65,12 @@ pip install -r requirements.txt
 **3. 填两个本地配置（都从模板复制）**
 
 ```powershell
-Copy-Item .env.example .env                     # 填你自己的 GLM_API_KEY
+Copy-Item .env.example .env                     # 填你自己的 API Key
 Copy-Item profile.example.md profile.md         # 改成你自己的画像与周配额
 ```
 
-- `GLM_API_KEY` 去 https://open.bigmodel.cn/ 申请（`glm-4-flash` 免费）
+- `GLM_API_KEY` 去 https://open.bigmodel.cn/ 申请；想用 DeepSeek 就填 `DEEPSEEK_API_KEY`（https://platform.deepseek.com/ ）
+- 也可以完全不碰 `.env`：启动后点页面右上角【模型】按钮，选好供应商、填 Key，点【保存并启用】即可
 - `profile.md` 是**给 Agent 看的全局设置**，每次生成计划时放在提示词最前面、优先级最高。重点改这三块：**学习者画像**、**方向定义与优先级**、**每周时间配额**
 
 **4. 把你的学习路线 md 放进 `学习路线和规划文件/`**
@@ -119,7 +121,7 @@ python run.py
 ├── profile.example.md   # 上面那份的脱敏模板【进仓库】
 ├── .env                 # API Key【个人数据，不进仓库】
 ├── .env.example         # 环境变量模板【进仓库】
-├── config.py            # 配置：Key 从环境变量读，其余为默认值
+├── config.py            # 配置：模型预设、路径默认值（Key 从环境变量或页面读）
 ├── requirements.txt
 ├── run.py               # 启动入口
 ├── app/
@@ -128,9 +130,10 @@ python run.py
 │   ├── models.py        # ORM：notes / settings / doc_meta
 │   ├── schemas.py       # 请求响应格式
 │   ├── agent.py         # 提示词拼接 + 调大模型 + JSON 解析
+│   ├── jobs.py          # 后台生成任务
 │   ├── mdio.py          # md 解析、每日计划读写、回写定位
 │   └── static/
-│       ├── plan.html        # 今日计划页
+│       ├── plan.html        # 今日计划页（含右上角【模型】按钮）
 │       └── materials.html   # 学习素材页
 ├── 学习路线和规划文件/    # ← 把你的路线 md 放这里
 │   └── _说明.txt          # 目录说明与格式要求
@@ -147,9 +150,11 @@ python run.py
 | 后端 | Python + FastAPI + Uvicorn |
 | 数据库 | SQLite + SQLAlchemy ORM（只存索引和元数据） |
 | 前端 | 静态 HTML + Bootstrap 5（CDN）+ 原生 JS fetch |
-| Agent | 智谱 GLM `glm-4-flash`（OpenAI 兼容，免费） |
+| Agent | 智谱 GLM `glm-4-flash`（免费档）/ DeepSeek `deepseek-flash` / 任意 OpenAI 兼容中转站 |
 
-想换模型：改 `config.py` 的 `GLM_MODEL`（如 `glm-4-plus`）即可，架构一行不用动。
+想换模型：点页面右上角【模型】按钮，选供应商、填 Base URL + 模型名 + API Key，点【保存并启用】即可，架构一行不用动。
+
+> 智谱那边**模型名要带 `-flash`**（如 `glm-4-flash`）才是免费档；写成 `glm-4` / `glm-5.3` 属收费档，免费账号会直接报 429 余额不足。
 
 ---
 

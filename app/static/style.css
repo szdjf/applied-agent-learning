@@ -29,6 +29,10 @@
   --radius: 16px;
   --radius-sm: 10px;
 
+  /* 对话抽屉宽度。含它的媒体查询断点（900 + 360 = 1260）写死在下面，
+     因为 CSS 变量不能出现在媒体查询条件里；改这个值要同步改那个断点。 */
+  --dock-w: 360px;
+
   /* 数字用等宽，位数变化时不会跳 */
   --font-num: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
 }
@@ -294,6 +298,69 @@ body[data-bg="materials"] {
 .task-note {
   font-size: 0.76rem;
   color: var(--ink-soft);
+}
+
+/* 任务标题可点：点一下展开"这条具体怎么做"的拆解步骤 */
+.task-title.can-break {
+  display: inline-block; /* 让 hover 的虚线下划线只包住文字宽度，不拉满整行 */
+  cursor: pointer;
+}
+
+.task-title.can-break:hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* 展开箭头：收起时朝下，展开后转上来 */
+.step-caret {
+  display: inline-block;
+  margin-left: 0.3rem;
+  font-size: 0.7rem;
+  color: var(--ink-soft);
+  transition: transform 0.16s ease;
+}
+
+.step-caret.is-open {
+  transform: rotate(180deg);
+}
+
+/* 拆解步骤块：底比任务行更透，加一道细左线，
+   让人一眼看出它是"挂在上面那条任务下面"的说明，不是并列的另一条任务 */
+.task-steps {
+  margin: 0.4rem 0 0.1rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border-left: 2px solid rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.step-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.84rem;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+
+.step-loading {
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+/* 【重新拆解】：做得像行内小链接，别跟正按钮抢注意力 */
+.step-rebreak {
+  margin-top: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+  text-decoration: underline dotted;
+  opacity: 0.75;
+}
+
+.step-rebreak:hover {
+  opacity: 1;
 }
 
 .task-del {
@@ -733,4 +800,281 @@ code.path {
   .task-del {
     opacity: 1; /* 触屏没有 hover，删除键常驻 */
   }
+}
+
+/* ------------------------------------------------- 页面主体宽度（自适应） */
+
+/* 内容默认收窄到 900px 居中——整行太长不好读。
+   这个宽度以前写在 plan.html 的 style 属性里，挪进样式表有两个原因：
+     1) 样式只有一处来源（项目约定）；
+     2) 行内样式权重太高，抽屉展开时覆盖不掉它。 */
+.page-wrap {
+  --page-pad: 12px; /* 与 Bootstrap 容器的左右内边距一致，关着抽屉时视觉不变 */
+  max-width: 900px;
+  padding-left: var(--page-pad);
+  padding-right: var(--page-pad);
+}
+
+/* 抽屉展开：主体铺满剩余宽度，右边缘紧贴抽屉左边缘（不留缝）。
+   必须一起改 width——Bootstrap 的 .container 写死了 width:100%，
+   只加右边距的话会往右溢出整条抽屉的宽度，页面冒出横向滚动条。 */
+body.chat-open .page-wrap {
+  --page-pad: 28px;
+  width: auto;
+  max-width: none;
+  margin-right: var(--dock-w);
+}
+
+/* 窄屏放不下并排：抽屉退化成覆盖层，主体回到默认宽度、不再让位 */
+@media (max-width: 1260px) {
+  body.chat-open .page-wrap {
+    --page-pad: 12px;
+    max-width: 900px;
+    margin-right: 0;
+  }
+}
+
+/* 大屏上抽屉展开后内容区很宽（1920 屏约 1560px）。
+   字和行距跟着放大一档，否则一排小字飘在大白块里显得很空。
+   用媒体查询而非容器查询：展开时内容区宽 = 视口宽 - 360，
+   所以"视口 ≥1500"配上"抽屉开着"已经等价于"内容区 ≥1140"。 */
+@media (min-width: 1500px) {
+  body.chat-open .brand       { font-size: 1.2rem; }
+  body.chat-open .day-title   { font-size: 1.85rem; }
+  body.chat-open .day-sub     { font-size: 0.86rem; }
+  body.chat-open .stat-label,
+  body.chat-open .stat-value  { font-size: 0.88rem; }
+  body.chat-open .stat-row    { grid-template-columns: 96px 1fr auto; }
+  body.chat-open .progress    { height: 11px; }
+  body.chat-open .grp-head    { margin: 1.05rem 0 0.45rem; font-size: 0.86rem; }
+  body.chat-open .task-row    { gap: 0.75rem; padding: 0.7rem 0.85rem; }
+  body.chat-open .task-title  { font-size: 1.02rem; }
+  body.chat-open .task-meta   { font-size: 0.82rem; }
+  body.chat-open .empty-state { padding: 2rem 1rem; }
+}
+
+/* ------------------------------------------------------- 对话侧边栏 */
+
+/* 右侧抽屉：收起时整体推到屏幕外，打开时滑回来。
+   放在 body 直接子级（不在 .container 里），否则会被 max-width 和 padding 挤变形。 */
+.chat-dock {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 1040;
+  display: flex;
+  flex-direction: column;
+  width: var(--dock-w);
+  height: 100vh;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-left: 1px solid var(--glass-line);
+  box-shadow: var(--shadow-lg);
+  transform: translateX(101%);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.chat-open .chat-dock {
+  transform: none;
+}
+
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  border-bottom: 1px solid var(--glass-line);
+}
+
+.chat-head .chat-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.chat-head .chat-sub {
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+
+/* 会话条：下拉选会话 + 新建/改名/删除 */
+.chat-sessionbar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid var(--glass-line);
+}
+
+/* 下拉吃掉剩下的宽度——标题长短不一，给它最多的空间 */
+.chat-sessionbar select {
+  flex: 1;
+  min-width: 0; /* flex 子项默认不肯缩到内容以下，加这句才会跟着抽屉变窄 */
+  font-size: 0.78rem;
+}
+
+.chat-sessionbar .btn {
+  padding: 0.15rem 0.45rem;
+  font-size: 0.74rem;
+}
+
+.chat-log {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  overflow-y: auto;
+  padding: 0.9rem;
+}
+
+.chat-msg {
+  max-width: 88%;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--glass-soft);
+  border: 1px solid var(--glass-line);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.84rem;
+  line-height: 1.55;
+  /* 模型回复里的换行要保留；不做 markdown 渲染，既省依赖也没有 XSS 风险 */
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-msg.user {
+  align-self: flex-end;
+  background: rgba(59, 91, 219, 0.14);
+  border-color: rgba(59, 91, 219, 0.24);
+}
+
+.chat-msg.assistant {
+  align-self: flex-start;
+}
+
+.chat-msg.thinking {
+  align-self: flex-start;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+/* 这条回复带回了「调整要求」，重排时会用到 */
+.chat-req {
+  margin-top: 0.4rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed rgba(59, 91, 219, 0.3);
+  font-size: 0.75rem;
+  color: #2f47b0;
+}
+
+.chat-empty {
+  margin: auto;
+  text-align: center;
+  font-size: 0.82rem;
+  line-height: 1.7;
+  color: var(--ink-soft);
+}
+
+.chat-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.9rem;
+  border-top: 1px solid var(--glass-line);
+}
+
+.chat-foot textarea {
+  resize: none;
+  font-size: 0.84rem;
+}
+
+.chat-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chat-actions .hint {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+
+/* 拖拽条：贴在抽屉左边界。抽屉是 position:fixed，所以这里 absolute 就以它为参照 */
+.chat-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+/* 平时看不见，hover / 拖动时才露出一条细线，不抢眼 */
+.chat-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  background: rgba(59, 91, 219, 0.35);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.chat-resizer:hover::after,
+.chat-resizer.dragging::after {
+  opacity: 1;
+}
+
+/* 拖动期间别选中文字，光标也保持拖拽样式 */
+body.chat-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+/* 窄屏抽屉是覆盖层，拖宽窄没有意义 */
+@media (max-width: 1260px) {
+  .chat-resizer {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------- 对话里的动作结果 / 待确认卡片 */
+
+.chat-actlist {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  align-self: stretch; /* 撑满对话区宽度，不跟着气泡缩 */
+}
+
+.act-row {
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--glass-soft);
+  border: 1px solid var(--glass-line);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.act-ok {
+  border-color: rgba(25, 135, 84, 0.35);
+  color: #146c43;
+}
+
+.act-fail {
+  border-color: rgba(220, 53, 69, 0.35);
+  color: #b02a37;
+}
+
+.act-pending .act-row {
+  border-color: rgba(255, 193, 7, 0.55);
+  color: #7a5b00;
+}
+
+.act-btns {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0 0.1rem;
 }

@@ -8,13 +8,22 @@
       href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
       rel="stylesheet"
     />
-    <link href="/static/style.css" rel="stylesheet" />
+    <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
+         StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
+         不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
+    <link href="/static/style.css?v=1.11" rel="stylesheet" />
   </head>
   <body data-bg="plan">
-    <div class="container py-4" style="max-width: 900px">
+    <div class="container py-4 page-wrap">
       <div class="glass-card rise d-flex align-items-center mb-3 px-3 py-2">
         <h5 class="brand me-auto">每日学习规划系统</h5>
         <div id="nav"></div>
+        <button class="btn btn-sm btn-outline-secondary ms-2" id="modelBtn" onclick="openModel()">
+          模型
+        </button>
+        <button class="btn btn-sm btn-outline-primary ms-2" id="chatToggle" onclick="toggleChat()">
+          和 Agent 讨论
+        </button>
       </div>
 
       <!-- 日期导航 -->
@@ -98,6 +107,46 @@
       </div>
     </div>
 
+    <!-- 对话侧边栏。放在 .container 外面——放里面会被 max-width 和 padding 挤变形 -->
+    <aside id="chatDock" class="chat-dock">
+      <div class="chat-resizer" id="chatResizer" title="拖动改宽度"></div>
+      <div class="chat-head">
+        <div>
+          <div class="chat-title">和 Agent 讨论</div>
+          <div class="chat-sub">问它排布理由，也能让它帮你改计划、记笔记、答问题</div>
+        </div>
+        <button class="btn btn-sm btn-secondary ms-auto" onclick="toggleChat(false)">收起</button>
+      </div>
+      <!-- 会话条：建/切/改名/删对话。会话是全局一份，跟当前在看哪一天无关 -->
+      <div class="chat-sessionbar">
+        <select
+          id="chatSessionSel"
+          class="form-select form-select-sm"
+          onchange="switchSession(this.value)"
+          aria-label="选择对话"
+        ></select>
+        <button class="btn btn-sm btn-outline-primary" onclick="newSession()">新建</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="renameSession()">改名</button>
+        <button class="btn btn-sm btn-outline-danger" onclick="deleteSession()">删除</button>
+      </div>
+      <div class="chat-log" id="chatLog"></div>
+      <div class="chat-foot">
+        <textarea
+          id="chatInput"
+          class="form-control form-control-sm"
+          rows="3"
+          placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
+        ></textarea>
+        <div class="chat-actions">
+          <button class="btn btn-sm btn-primary" id="chatSend" onclick="sendChat()">发送</button>
+          <button class="btn btn-sm btn-success" id="chatRegen" onclick="generate(true)">
+            按讨论结果重排
+          </button>
+          <span class="hint" id="chatHint"></span>
+        </div>
+      </div>
+    </aside>
+
     <!-- 手动添加任务弹窗 -->
     <div class="modal fade" id="addModal" tabindex="-1">
       <div class="modal-dialog">
@@ -149,17 +198,59 @@
       </div>
     </div>
 
+    <!-- 换模型弹窗：三家都走 OpenAI 兼容协议，换的就是 地址 + 模型名 + Key -->
+    <div class="modal fade" id="modelModal" tabindex="-1">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header py-2">
+            <h6 class="modal-title">换模型</h6>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <div class="btn-group w-100 mb-3" role="group" id="modelTabs"></div>
+            <div class="mb-2">
+              <label class="form-label small mb-1">接口地址（Base URL）</label>
+              <input id="llmBase" class="form-control form-control-sm" placeholder="https://…" />
+            </div>
+            <div class="mb-2">
+              <label class="form-label small mb-1">模型名</label>
+              <input id="llmModel" class="form-control form-control-sm" placeholder="glm-4-flash" />
+            </div>
+            <div class="mb-1">
+              <label class="form-label small mb-1">API Key</label>
+              <input id="llmKey" type="password" class="form-control form-control-sm" />
+            </div>
+            <div class="form-text" id="llmHint"></div>
+          </div>
+          <div class="modal-footer py-2">
+            <button class="btn btn-sm btn-outline-secondary me-auto" onclick="testModel(this)">
+              测试连接
+            </button>
+            <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button class="btn btn-sm btn-primary" onclick="saveModel()">保存并启用</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script src="/static/api.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
       renderNav("plan");
 
       const addModal = () => bootstrap.Modal.getOrCreateInstance("#addModal");
+      const modelModal = () => bootstrap.Modal.getOrCreateInstance("#modelModal");
 
       let day = null; // 当前查看的日期
       let plan = null; // 当前 PlanDetail
       let suggestedHours = 2; // 由 /api/settings 给出的建议时长
       let polling = null;
+      let llmInfo = null; // 由 /api/llm 给出的模型设置（不含 Key）
+      let llmPick = null; // 弹窗里正在编辑哪一家
+      /* 拆解步骤的展开状态。按**任务名**存而不是行号——插入步骤会让后面的行号整体后移，
+         用行号当 key 的话，给上面那条任务拆解完，下面已展开的那条会莫名收起。 */
+      const stepsOpen = new Set();
+      let stepsBusy = null; // 正在调模型拆解的那条任务名（null = 没人在拆）
 
       const pad = (n) => String(n).padStart(2, "0");
       function fmt(d) {
@@ -174,21 +265,117 @@
       // ---------------------------------------------------------- 加载
 
       async function init() {
+        // 任务区的点击一次挂好：展开拆解、重新拆解都靠它（见「任务拆解」段）
+        document.getElementById("taskArea").addEventListener("click", onTaskAreaClick);
         try {
           const s = await apiGet("/api/settings");
           suggestedHours = s.suggested_hours;
         } catch (e) {
           /* 拿不到就用默认值，不阻断页面 */
         }
-        const dates = (await apiGet("/api/plans")).dates;
-        day = dates.includes(fmt(new Date())) ? fmt(new Date()) : dates[0] || fmt(new Date());
+        /* 永远默认今天。以前这里是"今天没计划文件就退回最近一天"，
+           结果把用户丢到只读的历史页上，连【生成今日计划】按钮都看不见了。
+           今天没计划时页面应该是空的 + 有生成按钮，这才是对的。 */
+        day = fmt(new Date());
         await load();
+        await loadModel();
+      }
+
+      // ---------------------------------------------------------- 换模型
+
+      const llmOf = (key) => (llmInfo ? llmInfo.providers.find((p) => p.provider === key) : null);
+
+      async function loadModel() {
+        try {
+          llmInfo = await apiGet("/api/llm");
+        } catch (e) {
+          return; // 拿不到就保持默认按钮文案，不阻断页面
+        }
+        const cur = llmOf(llmInfo.active);
+        document.getElementById("modelBtn").textContent = cur ? `模型：${cur.model}` : "模型";
+      }
+
+      function drawModelTabs() {
+        document.getElementById("modelTabs").innerHTML = llmInfo.providers
+          .map(
+            (p) =>
+              `<button type="button" class="btn btn-sm ${
+                p.provider === llmPick ? "btn-primary" : "btn-outline-secondary"
+              }" onclick="pickModel('${p.provider}')">${esc(p.label)}</button>`
+          )
+          .join("");
+      }
+
+      /* 切到某一家：字段重新按那一家的已存值填。Key 后端不回传，所以永远留空 */
+      function fillModel() {
+        const p = llmOf(llmPick);
+        const key = document.getElementById("llmKey");
+        document.getElementById("llmBase").value = p ? p.base_url : "";
+        document.getElementById("llmModel").value = p ? p.model : "";
+        key.value = "";
+        key.placeholder = p && p.has_key ? "已保存（留空 = 不改动）" : "sk-…";
+        document.getElementById("llmHint").textContent =
+          llmPick === "custom"
+            ? "中转站只要兼容 OpenAI 协议（POST {地址}/chat/completions）就行，地址填到 /v1 那一层。"
+            : "Key 存在本机 data/study.db（已排除出版本库），页面上不回传；.env 里填过的也能继续用。";
+      }
+
+      function openModel() {
+        if (!llmInfo) return;
+        llmPick = llmPick || llmInfo.active;
+        drawModelTabs();
+        fillModel();
+        modelModal().show();
+      }
+
+      function pickModel(key) {
+        llmPick = key;
+        drawModelTabs();
+        fillModel();
+      }
+
+      const modelPayload = () => ({
+        provider: llmPick,
+        base_url: document.getElementById("llmBase").value.trim(),
+        model: document.getElementById("llmModel").value.trim(),
+        api_key: document.getElementById("llmKey").value.trim(),
+      });
+
+      async function saveModel() {
+        try {
+          llmInfo = await apiPut("/api/llm", modelPayload());
+        } catch (e) {
+          return showError(e);
+        }
+        await loadModel();
+        modelModal().hide();
+        const cur = llmOf(llmInfo.active);
+        showNotice("ok", `已切到「${esc(cur.label)}」的 ${esc(cur.model)}`);
+      }
+
+      async function testModel(btn) {
+        btn.disabled = true;
+        btn.textContent = "测试中…";
+        try {
+          const r = await apiPost("/api/llm/test", modelPayload());
+          showNotice("ok", `连接正常，模型回复：${esc(r.reply)}`);
+        } catch (e) {
+          showNotice("err", `连不上：${esc(e.message)}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "测试连接";
+        }
       }
 
       async function load() {
         try {
           plan = await apiGet(`/api/plans/${day}`);
+          // 换了日期，上一页的展开状态不带走
+          stepsOpen.clear();
+          stepsBusy = null;
           render();
+          /* 会话是全局一份，切天不用重载消息，只需要重算"历史日期只读"的灰化状态 */
+          updateChatHint();
         } catch (e) {
           showError(e);
         }
@@ -224,12 +411,15 @@
 
         renderTasks();
 
-        // 生成区：只有"今天"才有
-        document.getElementById("genArea").style.display = plan.is_today ? "" : "none";
-        if (plan.is_today) {
+        // 生成区：今天起 7 天内都能生成（过去只读）
+        document.getElementById("genArea").style.display = plan.can_generate ? "" : "none";
+        document.getElementById("genBtn").textContent =
+          plan.date_state === "today" ? "生成今日计划" : "生成该日计划";
+        if (plan.can_generate) {
           const box = document.getElementById("hours");
           if (!box.value) box.value = suggestedHours;
         }
+        updateChatHint(); // 非今天时把对话框一起锁上
       }
 
       function renderTasks() {
@@ -252,10 +442,12 @@
              <div class="icon">🗓</div>
              <div class="title">这一天还没有任务</div>
              <div class="small">${
-               plan.is_today
-                 ? "填好可用时长，点下面的【生成今日计划】试试。"
-                 : "历史日期只读，不能补生成。"
-             }</div>
+              plan.date_state === "today"
+                ? "填好可用时长，点下面的【生成今日计划】试试。"
+                : plan.date_state === "future"
+                  ? "还没排。留在这天点【生成该日计划】，可以提前安排。"
+                  : "历史日期只读，不能补生成。"
+            }</div>
            </div>`;
 
         syncBarWidths();
@@ -280,25 +472,113 @@
         } else if (wb.status === "failed") {
           note = `<span class="wb-tag wb-fail">↳ 回写失败：${esc(wb.reason || "")}</span>`;
         }
+
+        /* 拆解步骤块。标题上点一下展开：已经有步骤就直接显示（步骤存在计划文件里，
+           刷新后还在），没有才去调模型。busy 时先占个位置显示"正在拆解"，
+           否则点下去到模型返回这段时间页面毫无反应，会让人以为没点上。 */
+        const open = stepsOpen.has(t.title);
+        const busy = stepsBusy === t.title;
+        let stepsBlock = "";
+        if (open && busy) {
+          stepsBlock = `<div class="task-steps">
+             <div class="step-loading"><span class="spinner-dot"></span>正在拆解这条任务…</div>
+           </div>`;
+        } else if (open && t.steps.length) {
+          stepsBlock = `<div class="task-steps">
+             <ul class="step-list">
+               ${t.steps.map((s) => `<li>${esc(s)}</li>`).join("")}
+             </ul>
+             <button class="step-rebreak" data-rebreak="${esc(t.title)}" data-line="${t.line}">
+               重新拆解
+             </button>
+           </div>`;
+        }
+
         return `
           <div class="task-row ${t.checked ? "is-done" : ""}">
             <input class="form-check-input" type="checkbox" ${t.checked ? "checked" : ""}
+                   ${plan.date_state === "future" ? "disabled" : ""}
                    aria-label="完成 ${esc(t.title)}"
                    onchange="toggle(${t.line}, this.checked)" />
             <div class="flex-grow-1">
-              <div class="task-title">
-                <span class="dir-tag">${esc(t.direction)}</span>${esc(t.title)}
+              <div class="task-title can-break" data-steps="${esc(t.title)}" data-line="${t.line}"
+                   title="点一下看这条任务具体怎么做">
+                <span class="dir-tag">${esc(t.direction)}</span>${esc(t.title)}<span
+                  class="step-caret ${open ? "is-open" : ""}">▾</span>
               </div>
               <div class="task-meta">
                 ${t.minutes}min${t.src ? `　${esc(t.src)}` : ""}
               </div>
               ${t.reason ? `<div class="task-note">↳ ${esc(t.reason)}</div>` : ""}
               ${note ? `<div class="mt-1">${note}</div>` : ""}
+              ${stepsBlock}
             </div>
             <button class="btn btn-sm btn-link text-danger py-0 task-del" onclick="del(${t.line})">
               删除
             </button>
           </div>`;
+      }
+
+      // ---------------------------------------------------------- 任务拆解
+
+      /* 一条任务在展开区里点出来的小步骤。只是"怎么做"的提示，不是任务：
+         不计时长、不参与回写、不进统计，也没法打勾。 */
+
+      function findTask(line) {
+        for (const key of ["main", "side", "review"]) {
+          const hit = (plan.groups[key] || []).find((t) => String(t.line) === String(line));
+          if (hit) return hit;
+        }
+        return null;
+      }
+
+      /* 任务区的点击都走这里（事件委托）。renderTasks() 每次整块重写 innerHTML，
+         监听挂在容器上才不会跟着被清掉。 */
+      async function onTaskAreaClick(e) {
+        if (!e.target) return; // 合成事件可能没有 target，closest 会直接抛错
+        const rebreak = e.target.closest("[data-rebreak]");
+        if (rebreak) {
+          return loadSteps(rebreak.dataset.line, rebreak.dataset.rebreak, true);
+        }
+        const head = e.target.closest("[data-steps]");
+        if (!head) return;
+        const title = head.dataset.steps;
+
+        // 已经展开 → 收起。纯前端动作，不动计划文件
+        if (stepsOpen.has(title)) {
+          stepsOpen.delete(title);
+          stepsBusy = null;
+          renderTasks();
+          return;
+        }
+        stepsOpen.add(title);
+        const task = findTask(head.dataset.line);
+        if (task && task.steps.length) {
+          renderTasks(); // 步骤早就有了（页面刷新 / 刚拆完），直接展开，不白调一次模型
+          return;
+        }
+        await loadSteps(head.dataset.line, title, false);
+      }
+
+      /* 让模型把这条任务拆成几步。force=true 表示【重新拆解】：已有的整段替换。
+         失败时给提示条，不弹 alert——拆解失败不该打断正在做的事。 */
+      async function loadSteps(line, title, force) {
+        if (force && !confirm(`重新拆解「${title}」？现在这几步会被换掉。`)) return;
+        stepsOpen.add(title);
+        stepsBusy = title;
+        renderTasks();
+        try {
+          plan = await apiPost(`/api/plans/${day}/tasks/${line}/steps`);
+        } catch (err) {
+          stepsBusy = null;
+          // 第一次拆解失败就收起（别留个转不完的圈）；重拆失败则保持展开看旧步骤
+          if (!force) stepsOpen.delete(title);
+          renderTasks();
+          showNotice("warn", `拆解「${esc(title)}」失败：${esc(err.message)}`);
+          return;
+        }
+        stepsBusy = null;
+        renderTasks();
       }
 
       // ---------------------------------------------------------- 交互
@@ -314,6 +594,12 @@
       }
 
       async function toggle(line, checked) {
+        // 前端兜底：未来日期不能勾选（后端也会拦，这里是为了立刻给反馈）
+        if (plan && plan.date_state === "future") {
+          showNotice("warn", "未来日期不能勾选——勾选代表已完成，并会触发回写");
+          render();
+          return;
+        }
         try {
           const res = await apiPatch(`/api/plans/${day}/tasks/${line}`, { checked });
           plan = res.plan;
@@ -370,24 +656,29 @@
 
       // ---------------------------------------------------------- 生成（轮询）
 
-      async function generate() {
+      async function generate(fromChat = false) {
+        const btn = document.getElementById(fromChat ? "chatRegen" : "genBtn");
+        const hint = document.getElementById(fromChat ? "chatHint" : "genHint");
         const hours = parseFloat(document.getElementById("hours").value || "0");
         if (!(hours > 0)) {
           showNotice("warn", "请先填今天的可用时长（小时）");
           document.getElementById("hours").focus();
           return;
         }
-        if (plan.exists && !confirm(`这一天已有计划，重新生成会覆盖 plans/${day}.md，继续？`)) {
+        // 从对话里点重排就是要覆盖，不再问一遍
+        if (!fromChat && plan.exists && !confirm(`这一天已有计划，重新生成会覆盖 plans/${day}.md，继续？`)) {
           return;
         }
-        const btn = document.getElementById("genBtn");
-        const hint = document.getElementById("genHint");
         btn.disabled = true;
         try {
-          const { job_id } = await apiPost(`/api/plans/${day}/generate`, { available_hours: hours });
-          hint.textContent = "已开始生成…";
-          polling = setInterval(() => poll(job_id, btn, hint), 2000);
-          poll(job_id, btn, hint);
+          const { job_id } = await apiPost(`/api/plans/${day}/generate`, {
+            available_hours: hours,
+            use_chat: fromChat, // true = 把当前会话的调整要求带进管线
+            session_id: fromChat ? Number(sessionId) : null,
+          });
+          hint.textContent = fromChat ? "正在按讨论结果重排…" : "已开始生成…";
+          polling = setInterval(() => poll(job_id, btn, hint, fromChat), 2000);
+          poll(job_id, btn, hint, fromChat);
         } catch (e) {
           btn.disabled = false;
           hint.textContent = "";
@@ -395,7 +686,7 @@
         }
       }
 
-      async function poll(jobId, btn, hint) {
+      async function poll(jobId, btn, hint, fromChat = false) {
         try {
           const st = await apiGet(`/api/jobs/${jobId}`);
           if (st.status === "running") {
@@ -413,7 +704,7 @@
           plan = st.result.plan;
           render();
           const warns = st.result.warnings || [];
-          let msg = "<b>生成完成。</b>";
+          let msg = fromChat ? "<b>已按讨论结果重排。</b>" : "<b>生成完成。</b>";
           if (st.result.truncated) msg += "（素材超限，已截断历史计划）";
           if (st.result.degraded) msg += "（进度分析降级，质量可能下降）";
           if (warns.length) {
@@ -422,6 +713,7 @@
               .join("")}</ul>`;
           }
           showNotice(warns.length ? "warn" : "ok", msg);
+          if (fromChat) loadChat(); // 重排完刷新对话区（按钮状态、提示语都要跟着变）
         } catch (e) {
           clearInterval(polling);
           polling = null;
@@ -429,6 +721,308 @@
           showError(e);
         }
       }
+
+      // ---------------------------------------------------------- 对话侧边栏
+
+      let chatHasRequest = false; // 有没有可用的调整要求（决定重排按钮的提示语）
+      let sessionId = null; // 当前打开的是哪条会话
+      let sessionList = []; // 最近一次拉到的会话列表（改名时要用它的原始标题）
+
+      function toggleChat(open) {
+        const on =
+          open === undefined ? !document.body.classList.contains("chat-open") : !!open;
+        document.body.classList.toggle("chat-open", on);
+        document.getElementById("chatToggle").textContent = on ? "收起讨论" : "和 Agent 讨论";
+        if (on) {
+          loadSessions().then(loadChat); // 先拿到会话列表，再拉它的消息
+          document.getElementById("chatInput").focus();
+        }
+      }
+
+      /* 拉会话列表并填下拉框。一条都没有（刚用，或刚把最后一条删了）就立刻
+         建一条空白的——这样"打开抽屉就能直接说话"，不用先点【新建】。
+         当前会话被删了（或第一次进来没有选中项）就退回最近聊过的那条。 */
+      async function loadSessions() {
+        let list = [];
+        try {
+          list = (await apiGet("/api/chat/sessions")).sessions;
+          if (!list.length) list = [await apiPost("/api/chat/sessions", {})];
+        } catch (e) {
+          return; // 会话列表拉不到就别再往下走，主页面不受影响
+        }
+        sessionList = list;
+        if (!list.some((s) => s.id === sessionId)) sessionId = list[0].id;
+        renderSessionSelect();
+      }
+
+      function renderSessionSelect() {
+        const sel = document.getElementById("chatSessionSel");
+        sel.innerHTML = "";
+        for (const s of sessionList) {
+          // 标题是用户给的内容，一律走 DOM API 塞进去，不拼 HTML
+          sel.add(new Option(`${s.title} · ${s.day.slice(5)}`, String(s.id), false, s.id === sessionId));
+        }
+      }
+
+      async function switchSession(id) {
+        sessionId = Number(id);
+        await loadChat();
+      }
+
+      async function newSession() {
+        try {
+          sessionId = (await apiPost("/api/chat/sessions", {})).id;
+          await loadSessions();
+          await loadChat();
+          document.getElementById("chatInput").focus();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      async function renameSession() {
+        const cur = sessionList.find((s) => s.id === sessionId);
+        const name = prompt("给这个对话起个名字：", cur ? cur.title : "");
+        if (name === null) return; // 点了取消（空名字会被后端挡下，走 showError）
+        try {
+          await apiPatch(`/api/chat/sessions/${sessionId}`, { title: name });
+          await loadSessions();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      async function deleteSession() {
+        if (!confirm("删除这个对话？里面的聊天记录会一起删掉，不能恢复。")) return;
+        try {
+          await apiDelete(`/api/chat/sessions/${sessionId}`);
+          sessionId = null; // 交给 loadSessions 重新挑一条
+          await loadSessions();
+          await loadChat();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      /* 抽屉宽度：拖左边界改 --dock-w。抽屉宽度和主体让位都由这一个变量驱动，
+         所以改它就够了；存 localStorage，刷新后还记得。 */
+      const DOCK_KEY = "plan.dockW";
+      const DOCK_MIN = 280;
+      const DOCK_MAX = 600;
+
+      function setDockWidth(w) {
+        w = Math.min(DOCK_MAX, Math.max(DOCK_MIN, Math.round(w)));
+        document.documentElement.style.setProperty("--dock-w", w + "px");
+        try {
+          localStorage.setItem(DOCK_KEY, String(w));
+        } catch (e) {
+          /* 隐私模式下 localStorage 可能不可用，不阻断拖拽 */
+        }
+      }
+
+      (function initDockWidth() {
+        const saved = parseInt(localStorage.getItem(DOCK_KEY) || "", 10);
+        if (saved > 0) setDockWidth(saved);
+
+        const bar = document.getElementById("chatResizer");
+        let dragging = false;
+        const stop = () => {
+          dragging = false;
+          bar.classList.remove("dragging");
+          document.body.classList.remove("chat-resizing");
+        };
+
+        bar.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          bar.classList.add("dragging");
+          document.body.classList.add("chat-resizing"); // 拖动时别选中文字
+          bar.setPointerCapture(e.pointerId); // 拖到抽屉外面也不丢事件
+          e.preventDefault();
+        });
+        bar.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          setDockWidth(window.innerWidth - e.clientX); // 抽屉贴右边缘，所以是"屏宽 - 指针 x"
+        });
+        bar.addEventListener("pointerup", stop);
+        bar.addEventListener("pointercancel", stop);
+      })();
+
+      /* 动作条：已执行的列结果，危险的列成卡片等用户点确认。
+         文字一律走 textContent——模型给的内容绝不进 innerHTML。 */
+      function renderActions(done, pending) {
+        const log = document.getElementById("chatLog");
+
+        if (done && done.length) {
+          const box = document.createElement("div");
+          box.className = "chat-actlist";
+          for (const a of done) {
+            const row = document.createElement("div");
+            row.className = "act-row " + (a.ok ? "act-ok" : "act-fail");
+            row.textContent =
+              (a.ok ? "✓ " : "✗ ") + a.label + (a.ok ? "" : "：" + (a.error || "执行失败"));
+            box.appendChild(row);
+          }
+          log.appendChild(box);
+        }
+
+        for (const a of pending || []) {
+          const card = document.createElement("div");
+          card.className = "chat-actlist act-pending";
+          const label = document.createElement("div");
+          label.className = "act-row";
+          label.textContent = "⚠ 需要你确认：" + a.label;
+          const btns = document.createElement("div");
+          btns.className = "act-btns";
+          const yes = document.createElement("button");
+          yes.className = "btn btn-sm btn-danger";
+          yes.textContent = "执行";
+          yes.onclick = () => runActions([a], card);
+          const no = document.createElement("button");
+          no.className = "btn btn-sm btn-secondary";
+          no.textContent = "取消";
+          no.onclick = () => card.remove();
+          btns.append(yes, no);
+          card.append(label, btns);
+          log.appendChild(card);
+        }
+        log.scrollTop = log.scrollHeight;
+      }
+
+      async function runActions(actions, card) {
+        try {
+          const data = await apiPost(`/api/chat/sessions/${sessionId}/actions`, {
+            actions: actions.map((a) => ({ type: a.type, params: a.params })),
+          });
+          if (card) card.remove();
+          // 计划类动作改的是 plans md，得刷新页面数据。load() 会重绘对话区
+          // （动作条被清掉），所以先 await 再补渲染结果。
+          if (actions.some((a) => a.type.startsWith("plan."))) await load();
+          renderActions(data.actions, []);
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      /* 一条消息气泡。用 textContent 而不是 innerHTML——模型返回的文本里
+         可能带标签，塞进 innerHTML 就是 XSS 口子。 */
+      function chatMsgEl(role, text, request) {
+        const box = document.createElement("div");
+        box.className = `chat-msg ${role}`;
+        box.textContent = text;
+        if (request) {
+          const tag = document.createElement("div");
+          tag.className = "chat-req";
+          tag.textContent = `已记录调整要求：${request}`;
+          box.appendChild(tag);
+        }
+        return box;
+      }
+
+      function renderChat(messages) {
+        const log = document.getElementById("chatLog");
+        log.innerHTML = "";
+        if (!messages.length) {
+          const empty = document.createElement("div");
+          empty.className = "chat-empty";
+          empty.textContent =
+            "问点什么吧。它知道你的全部规划文档和进度，可以：\n" +
+            "· 讲清楚今天为什么这么排\n" +
+            "· 帮你改今天的计划、记想法、调方向标签\n" +
+            "· 答编程和学习方法上的问题（超纲的它会直说边界）\n\n" +
+            "聊出要改的地方，它会直接动手，或者让你点一下确认。";
+          log.appendChild(empty);
+          return;
+        }
+        for (const m of messages) log.appendChild(chatMsgEl(m.role, m.content, m.request));
+        log.scrollTop = log.scrollHeight;
+      }
+
+      async function loadChat() {
+        if (sessionId == null) return;
+        try {
+          const data = await apiGet(`/api/chat/sessions/${sessionId}`);
+          chatHasRequest = data.has_request;
+          renderChat(data.messages);
+        } catch (e) {
+          /* 对话加载失败不阻断主页面 */
+        }
+        updateChatHint();
+      }
+
+      function updateChatHint() {
+        const isFuture = plan && plan.date_state === "future";
+        const locked = !plan || plan.date_state !== "today";
+        document.getElementById("chatInput").disabled = locked;
+        document.getElementById("chatSend").disabled = locked;
+        document.getElementById("chatRegen").disabled = locked;
+        document.getElementById("chatHint").textContent = locked
+          ? isFuture
+            ? "对话只作用于今天，切回今天再聊"
+            : "历史日期只读"
+          : chatHasRequest
+            ? "可以按讨论结果重排"
+            : "先聊出结论再重排";
+      }
+
+      async function sendChat() {
+        if (polling) {
+          showNotice("warn", "正在生成计划，等它跑完再聊");
+          return;
+        }
+        const box = document.getElementById("chatInput");
+        const text = box.value.trim();
+        if (!text) return;
+        if (!plan || plan.date_state !== "today") {
+          showNotice(
+            "warn",
+            plan && plan.date_state === "future"
+              ? "对话只作用于今天，切回今天再聊"
+              : "历史日期只读，不能讨论"
+          );
+          return;
+        }
+        if (sessionId == null) {
+          showNotice("warn", "先点【新建】开一个对话");
+          return;
+        }
+
+        const log = document.getElementById("chatLog");
+        const send = document.getElementById("chatSend");
+        const empty = log.querySelector(".chat-empty");
+        if (empty) empty.remove();
+        log.appendChild(chatMsgEl("user", text));
+        const thinking = chatMsgEl("thinking", "正在读你的规划文档…（全量素材，要等十几秒）");
+        log.appendChild(thinking);
+        log.scrollTop = log.scrollHeight;
+        box.value = "";
+        send.disabled = true;
+
+        try {
+          const data = await apiPost(`/api/chat/sessions/${sessionId}`, { question: text });
+          thinking.remove();
+          chatHasRequest = data.messages.some((m) => m.request);
+          renderChat(data.messages);
+          renderActions(data.actions, data.pending); // 挂在这轮回复下面
+          await loadSessions(); // 第一句会顺手把标题定下来，重拉一次让下拉同步
+        } catch (e) {
+          thinking.remove();
+          log.appendChild(chatMsgEl("assistant", `出错了：${e.message}`));
+          log.scrollTop = log.scrollHeight;
+        } finally {
+          send.disabled = false;
+          updateChatHint();
+        }
+      }
+
+      /* Enter 发送；Shift+Enter 换行（跟主流 AI 工具一致）。
+         必须 preventDefault，否则浏览器会先把换行插进 textarea，再把带换行的内容发出去。
+         isComposing 是中文输入法的保护：用拼音选词时按 Enter 是"确认候选"，
+         此时 key 也是 Enter，不判它就会把半截拼音发出去。 */
+      document.getElementById("chatInput").addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        sendChat();
+      });
 
       init();
     </script>

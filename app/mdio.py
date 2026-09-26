@@ -9,8 +9,8 @@
 """
 
 import re
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 
 import config
@@ -25,6 +25,9 @@ RE_WB = re.compile(r"<!--\s*wb=(?P<file>[^:>]+):(?P<line>\d+)\s*-->")
 RE_PLAN_TASK = re.compile(
     r"^\s*- \[(?P<mark>[ xX])\] \[(?P<dir>[^\]]+)\] (?P<title>.*?) \((?P<min>\d+)min\)"
 )
+# 拆解步骤行：`  - 文字`。缩进 2 格起（任务行缩进 0~1 格能区分开），
+# 后面不能紧跟 `[`——那是任务行的 `- [ ]`，别把任务当成步骤。
+RE_PLAN_STEP = re.compile(r"^\s{2,}- (?!\[)(?P<text>.+?)\s*$")
 RE_PLAN_HOURS = re.compile(r"^- 可用时长：\s*(?P<h>[\d.]+)")
 RE_PLAN_TIME = re.compile(r"^- 生成时间：\s*(?P<t>.+?)\s*$")
 RE_DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -81,6 +84,9 @@ class PlanTask:
     src: str | None = None  # 文件名:行号；手动任务为 None
     wb: str | None = None  # 回写标记 文件名:行号
     raw: str = ""  # 原始整行（不含换行符）
+    # 拆解步骤：点页面上的任务标题时由模型生成，写在任务行下面（`  - 文字`）。
+    # 只是"怎么做"的提示，不是任务——不计时长、不参与回写、不进统计。
+    steps: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -288,11 +294,33 @@ def parse_plan_meta(text: str) -> PlanMeta:
     return meta
 
 
+def doc_context(src: str | None, plan_dir: Path, span: int = 5) -> str:
+    """取某条任务在规划文档里的上下文（那一行 + 前后各 span 行），给模型拆解用。
+
+    输入：`文件名:行号`（任务 src）、规划文档目录。
+    输出：拼好的文本，**带行号**（模型看行号更不容易跑偏）；取不到就回空串。
+    只是给提示词当参考，取不到不算错——手动加的任务本来就没有 src。
+    """
+    parsed = parse_src(src)
+    if not parsed:
+        return ""
+    filename, line = parsed
+    try:
+        lines = (plan_dir / filename).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    if line < 1 or line > len(lines):
+        return ""
+    lo = max(1, line - span)
+    hi = min(len(lines), line + span)
+    return "\n".join(f"{i}: {lines[i - 1]}" for i in range(lo, hi + 1))
+
+
 def parse_plan(text: str) -> list[PlanTask]:
     """解析每日计划文本，返回任务列表（行号升序）。
 
     不合规的行直接跳过，不报错——你手动编辑过格式我也不能崩。
-    理由行：任务行下面连续的 `>` 引用，取第一条作为 reason。
+    续行：任务行下面连续的 `>` 引用（取第一条当 reason）和 `  - ` 步骤行。
     """
     lines = text.splitlines()
     tasks: list[PlanTask] = []
@@ -301,11 +329,19 @@ def parse_plan(text: str) -> list[PlanTask]:
         if not m:
             continue
         reason = None
+        steps: list[str] = []
         for follow in lines[idx + 1 :]:
-            if follow.strip().startswith(">"):
-                reason = follow.strip().lstrip(">").strip()
-                break
-            if follow.strip():
+            stripped = follow.strip()
+            if stripped.startswith(">"):
+                if reason is None:
+                    reason = stripped.lstrip(">").strip()
+                continue
+            step_m = RE_PLAN_STEP.match(follow)
+            if step_m:
+                steps.append(step_m.group("text").strip())
+                continue
+            # 空行跳过（续行之间允许空行），遇到别的正文就停
+            if stripped:
                 break
         src_m = RE_SRC.search(line)
         wb_m = RE_WB.search(line)
@@ -321,6 +357,7 @@ def parse_plan(text: str) -> list[PlanTask]:
                 src=f"{src_m.group('file').strip()}:{src_m.group('line')}" if src_m else None,
                 wb=f"{wb_m.group('file').strip()}:{wb_m.group('line')}" if wb_m else None,
                 raw=line,
+                steps=steps,
             )
         )
     return tasks
@@ -351,6 +388,25 @@ def read_profile() -> str:
         print("[警告] 未找到 profile.md，提示词的【全局设置】段将为空，规划质量会下降")
         return ""
     return config.PROFILE_FILE.read_text(encoding="utf-8")
+
+
+def find_plan_task(day: str, title: str) -> PlanTask | None:
+    """按任务标题在某天的计划里找一条任务。
+
+    输入：日期、任务标题（模型给的，可能和文件里略有出入，用 _similar 宽松匹配）。
+    输出：唯一命中就返回它；找不到或命中多条返回 None（由调用方给中文提示）。
+    """
+    matched = [t for t in parse_plan(read_plan(day) or "") if _similar(t.title, title)]
+    return matched[0] if len(matched) == 1 else None
+
+
+def has_plan_task(day: str, title: str) -> bool:
+    """某天的计划里是否已经有一条标题相同的任务。
+
+    与 find_plan_task 的区别：那个要求"唯一命中"，出现重复同名任务时返回 None；
+    判重不能这么写——**正是已经重复的时候才更要拦住**，所以这里是"命中任意一条即为真"。
+    """
+    return any(_similar(t.title, title) for t in parse_plan(read_plan(day) or ""))
 
 
 # ---------------------------------------------------------------- 每日计划：写
@@ -397,8 +453,34 @@ def render_plan(day: str, hours: float, tasks: list[PlanTask]) -> str:
             out.append(render_task_line(t))
             if t.reason:
                 out.append(f"  > {t.reason}")
+            for step in t.steps:
+                out.append(f"  - {step}")
         out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def set_plan_steps(day: str, line: int, steps: list[str]) -> None:
+    """把某条任务的拆解步骤写进计划文件（已有的先删掉，整体替换）。
+
+    输入：日期、任务行号（1-based）、步骤文字列表（空列表 = 清掉步骤）。
+    参数校验都在 `main.py` 的路由里做过了，这里只管写。
+    失败时：行号对不上 / 该行不是任务行 → PlanIOError（页面提示刷新）。
+    """
+    lines = _read_plan_lines(day)
+    if line < 1 or line > len(lines) or not RE_PLAN_TASK.match(lines[line - 1]):
+        raise PlanIOError("文件已被修改，请刷新页面")
+
+    # 找这条任务的续行区间：紧随其后的 `>` 理由行和步骤行（0-based 下标从 line 开始）
+    start, end = line, line
+    while end < len(lines) and (
+        lines[end].strip().startswith(">") or RE_PLAN_STEP.match(lines[end])
+    ):
+        end += 1
+
+    # 保留理由行（非步骤的续行），步骤整段换成新的
+    keep = [l for l in lines[start:end] if not RE_PLAN_STEP.match(l)]
+    lines[start:end] = keep + [f"  - {s}" for s in steps]
+    _atomic_write(plan_path(day), "\n".join(lines) + "\n")
 
 
 def write_plan(day: str, text: str) -> None:
@@ -439,13 +521,15 @@ def toggle_plan_task(day: str, line: int) -> PlanTask:
 
 
 def delete_plan_task(day: str, line: int) -> None:
-    """删除该任务行 + 紧随其后的理由行（`>` 引用）。"""
+    """删除该任务行 + 紧随其后的理由行（`>` 引用）和拆解步骤行（`  - `）。"""
     lines = _read_plan_lines(day)
     if line < 1 or line > len(lines) or not RE_PLAN_TASK.match(lines[line - 1]):
         raise PlanIOError("文件已被修改，请刷新页面")
 
-    end = line  # 要删掉的行号区间 [line, end]
-    while end < len(lines) and lines[end].strip().startswith(">"):
+    end = line  # 要删掉的行号区间 [line, end]；end 是最后一个续行的下一个（与上面 set_plan_steps 同口径）
+    while end < len(lines) and (
+        lines[end].strip().startswith(">") or RE_PLAN_STEP.match(lines[end])
+    ):
         end += 1
     del lines[line - 1 : end]
     _atomic_write(plan_path(day), "\n".join(lines) + "\n")
@@ -510,9 +594,17 @@ class _Ref:
 
 
 def _collect_refs(src: str) -> list[_Ref]:
-    """扫描 plans/ 下全部文件，收集所有引用该 src 的任务行。"""
+    """扫描 plans/ 下全部文件，收集所有引用该 src 的任务行。
+
+    只看**今天及以前**的计划：未来的计划代表"打算做"，不代表"已完成"。
+    若把它也算进来，未来计划里那行永远没勾选，回写就会被永久卡在 pending。
+    这个排除是按日期动态生效的——今天生成的"明天计划"，到了明天自然进入判定范围。
+    """
+    cutoff = date.today().isoformat()
     refs: list[_Ref] = []
     for day in list_plan_dates():
+        if day > cutoff:
+            continue
         text = read_plan(day) or ""
         for t in parse_plan(text):
             if t.src == src:

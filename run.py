@@ -47,13 +47,16 @@ def self_check() -> list[str]:
     """
     warnings: list[str] = []
 
-    # 1. .env / GLM_API_KEY
+    # 1. .env / API Key（没配也能跑，页面右上角【模型】里随时能补）
     if not config.ENV_FILE.exists():
         warnings.append(
-            "未找到 .env —— 请复制 .env.example 为 .env 并填入 GLM_API_KEY（否则无法生成计划）"
+            "未找到 .env —— 可复制 .env.example 为 .env 填 Key，"
+            "或启动后在页面右上角【模型】里填"
         )
-    elif not config.GLM_API_KEY:
-        warnings.append("环境变量 GLM_API_KEY 为空 —— 生成计划时会调用大模型失败")
+    elif not (config.GLM_API_KEY or config.DEEPSEEK_API_KEY):
+        warnings.append(
+            "环境变量里没有任何模型的 API Key —— 若也没在页面【模型】里填过，生成计划会调用大模型失败"
+        )
 
     # 2. profile.md
     if not config.PROFILE_FILE.exists():

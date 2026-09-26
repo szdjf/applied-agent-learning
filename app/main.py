@@ -4,16 +4,28 @@
 都在服务层（mdio.py / agent.py / jobs.py）。业务路由在开发第 3~5 步逐步挂上。
 """
 
+import json
 import re
 from contextlib import asynccontextmanager
 from datetime import date as date_cls
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import config
 from app import agent, jobs, mdio
 from app.database import SessionLocal, get_db, init_db
-from app.models import DocMeta, Note, Setting
+from app.models import ChatMessage, ChatSession, DocMeta, Note, Setting
 from app.schemas import (
+    ActionRunIn,
+    ActionView,
+    ChatActionsOut,
+    ChatIn,
+    ChatLogOut,
+    ChatMessageOut,
+    ChatOut,
+    ChatSessionIn,
+    ChatSessionListOut,
+    ChatSessionOut,
     DirectionIn,
     DocDetailOut,
     DocListOut,
@@ -21,6 +33,10 @@ from app.schemas import (
     GenerateIn,
     JobCreatedOut,
     JobStatus,
+    LLMIn,
+    LLMOut,
+    LLMProviderOut,
+    LLMTestOut,
     NoteIn,
     NoteOut,
     OkOut,
@@ -39,6 +55,7 @@ from app.schemas import (
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 RE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -274,13 +291,157 @@ def set_doc_direction(
     return OkOut()
 
 
+# ================================================================ 模型配置
+
+
+def _llm_store(db: Session) -> dict:
+    """读 settings 里的模型配置（一段 JSON）。没配过 / 内容坏了 → 空 dict。"""
+    row = db.get(Setting, config.DB_KEY_LLM)
+    if not (row and row.value):
+        return {}
+    try:
+        data = json.loads(row.value)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_llm_store(db: Session, store: dict) -> None:
+    """把模型配置整段写回 settings（覆盖式，不做增量）。"""
+    value = json.dumps(store, ensure_ascii=False)
+    row = db.get(Setting, config.DB_KEY_LLM)
+    if row is None:
+        db.add(Setting(key=config.DB_KEY_LLM, value=value))
+    else:
+        row.value = value
+    db.commit()
+
+
+def _llm_active(db: Session) -> str:
+    """当前启用的是哪一家。配置里没写 / 写了个不认识的名字 → 退回预设的默认家。"""
+    active = str(_llm_store(db).get("active") or "").strip()
+    return active if active in config.LLM_PRESETS else config.DEFAULT_LLM_PROVIDER
+
+
+def _llm_fields(db: Session, provider: str) -> dict:
+    """某一家当前生效的 地址 / 模型名 / Key。
+
+    取值顺序：页面上存过的 → 出厂预设。Key 多一层：页面没存过就去环境变量里找
+    （.env 里的 GLM_API_KEY / DEEPSEEK_API_KEY），这样"只配 .env 也能用"的老用法不变。
+    """
+    preset = config.LLM_PRESETS[provider]
+    saved = (_llm_store(db).get("providers") or {}).get(provider) or {}
+    return {
+        "base_url": str(saved.get("base_url") or preset["base_url"]).strip(),
+        "model": str(saved.get("model") or preset["model"]).strip(),
+        "api_key": str(saved.get("api_key") or config.env_api_key(provider)).strip(),
+    }
+
+
+def _llm_config(db: Session) -> agent.LLMConfig:
+    """组装成 agent 要的那套调用配置（三步管线、对话都从这儿取）。"""
+    return agent.LLMConfig(**_llm_fields(db, _llm_active(db)))
+
+
+def _llm_out(db: Session) -> LLMOut:
+    """接口响应：每家一份设置，**不含 Key**。"""
+    active = _llm_active(db)
+    providers = []
+    for key, preset in config.LLM_PRESETS.items():
+        fields = _llm_fields(db, key)
+        providers.append(
+            LLMProviderOut(
+                provider=key,
+                label=preset["label"],
+                base_url=fields["base_url"],
+                model=fields["model"],
+                has_key=bool(fields["api_key"]),
+            )
+        )
+    return LLMOut(
+        active=active, active_label=config.LLM_PRESETS[active]["label"], providers=providers
+    )
+
+
+def _check_llm(payload: LLMIn, db: Session) -> agent.LLMConfig:
+    """把页面传来的设置校验成一套可用配置（保存和测试共用）。"""
+    provider = (payload.provider or "").strip()
+    if provider not in config.LLM_PRESETS:
+        raise HTTPException(status_code=400, detail=f"未知的模型供应商：{provider}")
+
+    saved = _llm_fields(db, provider)
+    llm = agent.LLMConfig(
+        # 页面值优先，留空了才用已保存/预设的；结尾斜杠统一去掉，免得拼出 //chat/completions
+        base_url=(payload.base_url or saved["base_url"]).strip().rstrip("/"),
+        model=(payload.model or saved["model"]).strip(),
+        api_key=(payload.api_key or "").strip() or saved["api_key"],
+    )
+    if not llm.base_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="接口地址要以 http:// 或 https:// 开头")
+    if not llm.model:
+        raise HTTPException(status_code=400, detail="模型名不能为空")
+    if not llm.api_key:
+        raise HTTPException(
+            status_code=400, detail=f"请填「{config.LLM_PRESETS[provider]['label']}」的 API Key"
+        )
+    return llm
+
+
+@app.get("/api/llm", response_model=LLMOut, tags=["模型"])
+def get_llm(db: Session = Depends(get_db)) -> LLMOut:
+    """当前用的哪家 + 每家的设置。Key 只回"有没有"，不回内容。"""
+    return _llm_out(db)
+
+
+@app.put("/api/llm", response_model=LLMOut, tags=["模型"])
+def save_llm(payload: LLMIn, db: Session = Depends(get_db)) -> LLMOut:
+    """保存某一家的设置，并**立即启用它**——这就是"换模型"这个动作。
+
+    api_key 留空 = 不改动已保存的 Key。
+    """
+    llm = _check_llm(payload, db)
+
+    provider = (payload.provider or "").strip()
+    store = _llm_store(db)
+    # 校验全过了才动 store：上面任何一步 raise，这里的改动都还只活在内存里，没落库
+    saved = store.setdefault("providers", {}).setdefault(provider, {})
+    saved["base_url"] = llm.base_url
+    saved["model"] = llm.model
+    if (payload.api_key or "").strip():
+        saved["api_key"] = payload.api_key.strip()
+    store["active"] = provider
+    _save_llm_store(db, store)
+    return _llm_out(db)
+
+
+@app.post("/api/llm/test", response_model=LLMTestOut, tags=["模型"])
+def test_llm(payload: LLMIn, db: Session = Depends(get_db)) -> LLMTestOut:
+    """拿页面上的值真发一次请求，确认地址 / 模型名 / Key 这三样能不能通。
+
+    故意写成同步 def（agent.call_llm 是同步 httpx，写成 async 会卡住事件循环）。
+    """
+    llm = _check_llm(payload, db)
+    try:
+        reply = agent.call_llm(
+            [{"role": "user", "content": "只回复两个字：可用"}], json_mode=False, llm=llm
+        )
+    except agent.AgentError as e:
+        # 502：错在对面（地址不通 / Key 不对 / 模型名不存在），不在我们的代码
+        raise HTTPException(status_code=502, detail=str(e))
+    return LLMTestOut(reply=reply.strip()[:40])
+
+
 # ================================================================ 每日计划
 
 
 def _check_day(day: str) -> str:
-    """校验日期格式（YYYY-MM-DD），不合格 → 400。"""
+    """校验日期是真实的 YYYY-MM-DD，不合格 → 400。"""
     if not RE_DATE.match(day):
         raise HTTPException(status_code=400, detail="日期格式应为 YYYY-MM-DD")
+    try:
+        date_cls.fromisoformat(day)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="这个日期不存在")
     return day
 
 
@@ -301,6 +462,7 @@ def _view(task: mdio.PlanTask) -> PlanTaskView:
         reason=task.reason,
         src=task.src,
         wb=task.wb,
+        steps=task.steps,
     )
 
 
@@ -349,9 +511,16 @@ def _plan_detail(day: str, db: Session) -> PlanDetail:
     m_review = minutes_of(lambda t: t.task_type == "复习")
     total_min = m_main + m_side + m_review
 
+    today = date_cls.today()
+    target = date_cls.fromisoformat(day)
+    # 三态：过去只读、今天正常、未来可提前规划（但有天数上限）
+    state = "today" if target == today else ("future" if target > today else "past")
+    can_generate = today <= target <= today + timedelta(days=config.MAX_FUTURE_DAYS)
+
     return PlanDetail(
         date=day,
-        is_today=day == date_cls.today().isoformat(),
+        date_state=state,
+        can_generate=can_generate,
         exists=text is not None,
         available_hours=meta.available_hours,
         generated_at=meta.generated_at,
@@ -387,6 +556,18 @@ def _make_finalize(day: str):
     return finalize
 
 
+def _session_requests(db: Session, session_id: int) -> list[str]:
+    """取一条会话里的调整要求（新的在前），供重排使用。"""
+    rows = (
+        db.query(ChatMessage.request)
+        .filter(ChatMessage.session_id == session_id, ChatMessage.request.isnot(None))
+        .order_by(ChatMessage.id.desc())
+        .limit(config.CHAT_REQUESTS_LIMIT)
+        .all()
+    )
+    return [r.request for r in rows]
+
+
 @app.get("/api/plans", response_model=PlanDatesOut, tags=["每日计划"])
 def list_plans() -> PlanDatesOut:
     """已有计划的日期列表（倒序），用于首页日期导航。"""
@@ -401,8 +582,24 @@ def get_plan(date: str, db: Session = Depends(get_db)) -> PlanDetail:
 
 @app.post("/api/plans/{date}/generate", response_model=JobCreatedOut, tags=["每日计划"])
 def generate_plan(date: str, payload: GenerateIn, db: Session = Depends(get_db)) -> JobCreatedOut:
-    """一键生成今日计划（异步）：立即返回 job_id，用 /api/jobs/{id} 轮询进度。"""
+    """一键生成今日计划（异步）：立即返回 job_id，用 /api/jobs/{id} 轮询进度。
+
+    payload.use_chat=True 时走「按讨论结果重排」：把**指定会话**里的调整要求
+    作为【今日附加要求】带进三步管线。校验闸门（validate）照旧，所以对话
+    不可能让计划跑偏。
+    """
     _check_day(date)
+    if payload.use_chat and date != date_cls.today().isoformat():
+        raise HTTPException(status_code=400, detail="只能按讨论结果重排今天的计划")
+    # 日期区间：过去不能补生成（历史只读），未来只能提前 MAX_FUTURE_DAYS 天。
+    # 放在 use_chat 校验之后，是为了让"重排"的报错文案优先命中。
+    today = date_cls.today()
+    target = date_cls.fromisoformat(date)
+    if not (today <= target <= today + timedelta(days=config.MAX_FUTURE_DAYS)):
+        raise HTTPException(
+            status_code=400,
+            detail=f"只能给今天起 {config.MAX_FUTURE_DAYS} 天内的日期生成计划",
+        )
     if jobs.is_running(date):
         raise HTTPException(status_code=409, detail="正在生成中，请稍候")
 
@@ -412,9 +609,24 @@ def generate_plan(date: str, payload: GenerateIn, db: Session = Depends(get_db))
         n.content
         for n in db.query(Note).order_by(Note.created_at.desc(), Note.id.desc()).all()
     ]
-    mat = agent.collect_materials(plan_dir, note_texts)
+    mat = agent.collect_materials(plan_dir, note_texts, target_day=date)
+
+    if payload.use_chat:
+        if payload.session_id is None:
+            raise HTTPException(status_code=400, detail="请指定用哪条会话的结论重排")
+        requests = _session_requests(db, payload.session_id)
+        if not requests:
+            raise HTTPException(status_code=400, detail="这条会话还没有可用的讨论结论，先聊清楚")
+        mat.extra_request = agent.merge_requirements(requests)
+
     job_id = jobs.start_job(
-        date, payload.available_hours, plan_dir, mat, directions, _make_finalize(date)
+        date,
+        payload.available_hours,
+        plan_dir,
+        mat,
+        directions,
+        _llm_config(db),
+        _make_finalize(date),
     )
     return JobCreatedOut(job_id=job_id)
 
@@ -436,11 +648,18 @@ def get_job_status(job_id: str) -> JobStatus:
 
 @app.post("/api/plans/{date}/tasks", response_model=PlanDetail, tags=["每日计划"])
 def add_task(date: str, payload: TaskIn, db: Session = Depends(get_db)) -> PlanDetail:
-    """手动补充一条任务（孤儿任务：无 src、不参与回写、重新生成会被覆盖）。"""
+    """手动补充一条任务（孤儿任务：无 src、不参与回写、重新生成会被覆盖）。
+
+    同名任务会被拒（409）——这条校验对 Agent 的 plan.add 动作同样生效。
+    """
     _check_day(date)
     title = (payload.title or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="任务名不能为空")
+    # 判重（宽松匹配）：重复任务在计划里没有第二种解释，重复次数该用「（60min × 2 次）」表达。
+    # 放在这个路由里，Agent 的 plan.add 动作和页面上的【手动添加】都会被拦住。
+    if mdio.has_plan_task(date, title):
+        raise HTTPException(status_code=409, detail=f"计划里已经有「{title}」这条任务了")
 
     task = mdio.PlanTask(
         line=0,
@@ -469,12 +688,57 @@ def delete_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanDeta
     return _plan_detail(date, db)
 
 
+@app.post("/api/plans/{date}/tasks/{line}/steps", response_model=PlanDetail, tags=["每日计划"])
+def breakdown_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanDetail:
+    """把一条任务拆成几条能直接动手的小步骤，写进计划文件。
+
+    步骤存在任务行下面（`  - 文字`），下次打开页面直接读出来，不用重复调模型；
+    【重新拆解】就是再调一次、整段替换。步骤只是"怎么做"的提示，不是任务：
+    不计时长、不参与回写、不进统计。
+    失败时：400 历史日期只读 / 409 行号对不上 / 502 模型不给可用步骤。
+    """
+    _check_day(date)
+    # 拆解要往计划文件里写字，属于"改这份计划"——和生成、勾选一样，历史日期只读
+    if date < date_cls.today().isoformat():
+        raise HTTPException(status_code=400, detail="历史日期只读，不能加拆解步骤")
+
+    plan_dir = _plan_dir(db)
+    task = next(
+        (t for t in mdio.parse_plan(mdio.read_plan(date) or "") if t.line == line), None
+    )
+    if task is None:
+        raise HTTPException(status_code=409, detail="文件已被修改，请刷新页面")
+
+    try:
+        steps = agent.breakdown_task(
+            task.title,
+            task.direction,
+            task.minutes,
+            mdio.doc_context(task.src, plan_dir),
+            _llm_config(db),
+        )
+    except agent.AgentError as e:
+        # 502：错在对端（模型交不出可用步骤 / 网络不通），不在我们的代码
+        raise HTTPException(status_code=502, detail=str(e))
+
+    try:
+        mdio.set_plan_steps(date, line, steps)
+    except mdio.PlanIOError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return _plan_detail(date, db)
+
+
 @app.patch("/api/plans/{date}/tasks/{line}", response_model=ToggleResult, tags=["每日计划"])
 def toggle_task(
     date: str, line: int, payload: ToggleIn, db: Session = Depends(get_db)
 ) -> ToggleResult:
     """勾选 / 取消勾选一条任务；勾完若满足条件就自动回写规划文档。"""
     _check_day(date)
+    # 未来的计划代表"打算做"，勾上就等于宣称已完成，还会触发回写——拦住
+    if date > date_cls.today().isoformat():
+        raise HTTPException(
+            status_code=400, detail="未来日期不能勾选（勾选代表已完成，并会触发回写）"
+        )
     plan_dir = _plan_dir(db)
 
     current = next(
@@ -505,3 +769,294 @@ def toggle_task(
         )
 
     return ToggleResult(task=_view(task), writebacks=writebacks, plan=_plan_detail(date, db))
+
+
+# ---------------------------------------------------------------- Agent 动作执行
+
+
+def _action_view(a: dict, ok: bool | None = None, error: str | None = None) -> ActionView:
+    """把 agent.parse_actions 出来的动作转成给页面的视图。"""
+    return ActionView(
+        type=a["type"],
+        params=a.get("params") or {},
+        label=a["label"],
+        danger=bool(a["danger"]),
+        ok=ok,
+        error=error,
+    )
+
+
+def _run_action(a: dict, db: Session) -> ActionView:
+    """执行一条 Agent 动作，返回带结果的动作视图。
+
+    输入：agent.parse_actions 过滤过的动作、数据库会话。
+    输出：ActionView（ok=True / ok=False + error）。
+    失败时：**捕获成这一条动作的失败，绝不往上抛**——一条动作出错不该让整轮对话
+            变成报错页面（用户那句提问已经落库了，却看不到回复）。
+
+    作用目标固定是**今天**：会话已经和日期解耦，模型看到的计划、动作改的计划
+    都是今天那份（历史日期只读是既有约定，需求 F21）。
+
+    做法：直接调用已有的那几个路由函数。它们就是普通 Python 函数，
+    参数校验、回写逻辑、报错文案全部与原接口逐字一致，不重复实现。
+    """
+    kind = a["type"]
+    p = a["params"]
+    today = date_cls.today().isoformat()
+    try:
+        if kind.startswith("plan.") and jobs.is_running(today):
+            # 计划类动作是写 plans md 的，跟生成撞上会互相踩
+            raise HTTPException(status_code=409, detail="正在生成计划，等它跑完再改")
+
+        if kind == "plan.add":
+            add_task(
+                today,
+                TaskIn(
+                    direction=p.get("direction") or config.DEFAULT_DIRECTION,
+                    title=p["title"],
+                    minutes=p["minutes"],
+                    task_type=p.get("task_type") or "新学",
+                    reason=p.get("reason"),
+                ),
+                db,
+            )
+        elif kind == "plan.delete":
+            task = mdio.find_plan_task(today, p["title"])
+            if task is None:
+                raise HTTPException(
+                    status_code=409, detail=f"今天的计划里没有「{p['title']}」这条任务"
+                )
+            delete_task(today, task.line, db)
+        elif kind == "plan.toggle":
+            task = mdio.find_plan_task(today, p["title"])
+            if task is None:
+                raise HTTPException(
+                    status_code=409, detail=f"今天的计划里没有「{p['title']}」这条任务"
+                )
+            toggle_task(today, task.line, ToggleIn(checked=p["checked"]), db)
+        elif kind == "note.add":
+            create_note(NoteIn(content=p["content"]), db)
+        elif kind == "note.update":
+            update_note(p["id"], NoteIn(content=p["content"]), db)
+        elif kind == "note.delete":
+            delete_note(p["id"], db)
+        elif kind == "setting.plan_dir":
+            update_settings(SettingIn(plan_dir=p["path"]), db)
+        elif kind == "doc.direction":
+            if p["direction"] not in config.ALL_DIRECTIONS + [config.DEFAULT_DIRECTION]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"方向标签只能是：{'、'.join(config.ALL_DIRECTIONS)}",
+                )
+            set_doc_direction(p["file"], DirectionIn(direction=p["direction"]), db)
+        else:
+            raise HTTPException(status_code=400, detail=f"不支持的操作：{kind}")
+    except HTTPException as e:
+        return _action_view(a, ok=False, error=str(e.detail))
+    except (ValidationError, mdio.PlanIOError) as e:
+        return _action_view(a, ok=False, error=str(e))
+    return _action_view(a, ok=True)
+
+
+def _split_actions(actions: list[dict], db: Session) -> tuple[list[ActionView], list[ActionView]]:
+    """安全动作立即执行；危险动作不执行，留作待确认。"""
+    done: list[ActionView] = []
+    pending: list[ActionView] = []
+    for a in actions:
+        if a["danger"]:
+            pending.append(_action_view(a))
+        else:
+            done.append(_run_action(a, db))
+    return done, pending
+
+
+# ---------------------------------------------------------------- 对话协商
+
+
+def _chat_view(msg: ChatMessage) -> ChatMessageOut:
+    """ChatMessage → 页面用的视图对象。"""
+    return ChatMessageOut(
+        id=msg.id,
+        role=msg.role,
+        content=msg.content,
+        request=msg.request,
+        created_at=msg.created_at,
+    )
+
+
+def _session_view(sess: ChatSession) -> ChatSessionOut:
+    """ChatSession → 页面用的视图对象。"""
+    return ChatSessionOut(
+        id=sess.id,
+        title=sess.title,
+        day=sess.day,
+        updated_at=sess.updated_at,
+    )
+
+
+def _load_session(db: Session, session_id: int) -> ChatSession:
+    """按 id 取会话；不存在（比如在另一个标签页里被删了）→ 404。"""
+    sess = db.get(ChatSession, session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在，可能已被删除")
+    return sess
+
+
+def _chat_log(db: Session, session_id: int) -> list[ChatMessage]:
+    """一条会话的消息，按时间正序（旧 → 新，页面直接铺开）。"""
+    return (
+        db.query(ChatMessage)
+        .filter(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.id.asc())
+        .all()
+    )
+
+
+def _trim_chat(db: Session, session_id: int) -> None:
+    """单条会话消息超过上限就裁掉最旧的，防止表无限长。"""
+    rows = _chat_log(db, session_id)
+    for msg in rows[: max(0, len(rows) - config.CHAT_MESSAGE_KEEP)]:
+        db.delete(msg)
+
+
+# ---------------------------------------------------------------- 会话管理
+
+
+@app.get("/api/chat/sessions", response_model=ChatSessionListOut, tags=["对话协商"])
+def list_chat_sessions(db: Session = Depends(get_db)) -> ChatSessionListOut:
+    """全部会话，最近聊过的排最前。会话是全局一份，跟当前在看哪一天无关。"""
+    rows = (
+        db.query(ChatSession)
+        .order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
+        .all()
+    )
+    return ChatSessionListOut(sessions=[_session_view(s) for s in rows])
+
+
+@app.post("/api/chat/sessions", response_model=ChatSessionOut, tags=["对话协商"])
+def create_chat_session(db: Session = Depends(get_db)) -> ChatSessionOut:
+    """新开一条会话。标题先占位，用户说出第一句后自动补上。"""
+    sess = ChatSession(
+        title=config.CHAT_DEFAULT_TITLE, day=date_cls.today().isoformat()
+    )
+    db.add(sess)
+    db.commit()
+    db.refresh(sess)
+    return _session_view(sess)
+
+
+@app.patch("/api/chat/sessions/{session_id}", response_model=OkOut, tags=["对话协商"])
+def rename_chat_session(
+    session_id: int, payload: ChatSessionIn, db: Session = Depends(get_db)
+) -> OkOut:
+    """重命名会话；标题去空白后为空 → 400。"""
+    sess = _load_session(db, session_id)
+    title = (payload.title or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="标题不能为空")
+    sess.title = title
+    db.commit()
+    return OkOut()
+
+
+@app.delete("/api/chat/sessions/{session_id}", response_model=OkOut, tags=["对话协商"])
+def delete_chat_session(session_id: int, db: Session = Depends(get_db)) -> OkOut:
+    """删除会话，连同它的全部消息。硬删，不可恢复（前端会先问一句）。"""
+    sess = _load_session(db, session_id)
+    db.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete()
+    db.delete(sess)
+    db.commit()
+    return OkOut()
+
+
+@app.get("/api/chat/sessions/{session_id}", response_model=ChatLogOut, tags=["对话协商"])
+def get_chat(session_id: int, db: Session = Depends(get_db)) -> ChatLogOut:
+    """一条会话的全部消息；顺便告诉前端有没有可用的调整要求。"""
+    sess = _load_session(db, session_id)
+    rows = _chat_log(db, session_id)
+    return ChatLogOut(
+        session_id=sess.id,
+        title=sess.title,
+        messages=[_chat_view(m) for m in rows],
+        has_request=any(m.request for m in rows),
+    )
+
+
+@app.post("/api/chat/sessions/{session_id}", response_model=ChatOut, tags=["对话协商"])
+def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -> ChatOut:
+    """问一句，拿到解释 + 一句可选的调整要求 + 它替你做的动作。
+
+    这里**故意写成同步 def**：agent.call_llm 用的是同步 httpx，写成 async def
+    会把事件循环卡住（连 /api/jobs 轮询和静态文件一起卡）。普通 def 由 FastAPI
+    丢进线程池，天然安全。
+
+    上下文固定取**今天**：会话与日期解耦后，模型看的计划、动作改的计划都是
+    今天那份（历史日期只读，前端把输入框锁着）。
+    """
+    sess = _load_session(db, session_id)
+    question = (payload.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="问题不能为空")
+
+    today = date_cls.today().isoformat()
+    plan_dir = _plan_dir(db)
+    note_rows = db.query(Note).order_by(Note.created_at.desc(), Note.id.desc()).all()
+    # 带上编号：模型要能说"改第 3 条想法"，就必须看得到编号
+    mat = agent.collect_materials(
+        plan_dir, [n.content for n in note_rows], [n.id for n in note_rows], target_day=today
+    )
+    mat.extra_request = agent.merge_requirements(_session_requests(db, session_id))
+
+    history = [{"role": m.role, "content": m.content} for m in _chat_log(db, session_id)]
+    messages = agent.build_chat_prompt(
+        mat, mdio.read_plan(today) or "", history, question
+    )
+
+    # 先落用户那句，再调模型——万一模型超时，问题也不会丢
+    db.add(ChatMessage(session_id=session_id, day=today, role="user", content=question))
+    # 第一句顺带把标题定下来；用户手动改过的名字不动
+    if sess.title == config.CHAT_DEFAULT_TITLE:
+        sess.title = config.chat_title(question)
+    sess.updated_at = datetime.now()
+    db.commit()
+
+    try:
+        reply, request, actions = agent.chat_reply(messages, _llm_config(db))
+    except agent.AgentError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    # 安全动作当场执行；危险动作只回给前端，等用户点确认
+    done, pending = _split_actions(actions, db)
+
+    db.add(
+        ChatMessage(
+            session_id=session_id, day=today, role="assistant", content=reply, request=request or None
+        )
+    )
+    _trim_chat(db, session_id)
+    db.commit()
+
+    rows = _chat_log(db, session_id)
+    return ChatOut(
+        reply=reply,
+        request=request,
+        messages=[_chat_view(m) for m in rows],
+        actions=done,
+        pending=pending,
+    )
+
+
+@app.post(
+    "/api/chat/sessions/{session_id}/actions", response_model=ChatActionsOut, tags=["对话协商"]
+)
+def run_chat_actions(
+    session_id: int, payload: ActionRunIn, db: Session = Depends(get_db)
+) -> ChatActionsOut:
+    """执行用户在对话里点过确认的动作（只有危险动作会走这里）。
+
+    前端回传的 params 不可信，所以照 parse_actions 再过滤一遍白名单和参数类型；
+    动作本身不落库——效果（notes 表 / plans md / doc_meta）才是真源。
+    """
+    _load_session(db, session_id)  # 会话被删了就别再动手，直接 404
+    actions = agent.parse_actions({"actions": [a.model_dump() for a in payload.actions]})
+    return ChatActionsOut(actions=[_run_action(a, db) for a in actions])

@@ -71,13 +71,16 @@ def start_job(
     plan_dir: Path,
     mat: agent.Materials,
     directions: dict[str, str],
+    llm: agent.LLMConfig,
     finalize: Callable[[agent.PlanResult, float], dict],
 ) -> str:
     """起一个后台线程跑三步管线，立即返回 job_id。
 
-    输入：日期、可用时长、规划文档目录、素材、方向映射、finalize（落盘并组装 PlanDetail）。
+    输入：日期、可用时长、规划文档目录、素材、方向映射、用哪套模型、
+          finalize（落盘并组装 PlanDetail）。
     输出：job_id。
     finalize 由 main.py 提供——jobs.py 不碰数据库、不写文件。
+    llm 也由 main.py 从数据库查好再传进来：线程里不再回头读库，配置就是"发起那一刻"的那份。
     """
     job_id = uuid.uuid4().hex[:8]
     with _lock:
@@ -86,7 +89,7 @@ def start_job(
 
     thread = threading.Thread(
         target=_run,
-        args=(job_id, plan_dir, mat, available_hours, directions, finalize),
+        args=(job_id, plan_dir, mat, available_hours, directions, llm, finalize),
         daemon=True,
     )
     thread.start()
@@ -99,6 +102,7 @@ def _run(
     mat: agent.Materials,
     available_hours: float,
     directions: dict[str, str],
+    llm: agent.LLMConfig,
     finalize: Callable[[agent.PlanResult, float], dict],
 ) -> None:
     """后台执行体：跑管线 → 落盘 → 写状态。任何异常都变成 job 的 error 状态。"""
@@ -108,7 +112,7 @@ def _run(
 
     try:
         result = agent.generate_plan(
-            plan_dir, mat, available_hours, directions, on_step=on_step
+            plan_dir, mat, available_hours, directions, llm, on_step=on_step
         )
         plan = finalize(result, available_hours)
         _update(
