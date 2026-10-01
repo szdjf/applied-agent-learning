@@ -56,6 +56,8 @@ ENV/
 htmlcov/
 
 # ---------- 编辑器 / 系统 ----------
+# Trae 的内部方案文档（.trae/documents/*.md）：属于开发过程记录，不进仓库
+.trae/
 .vscode/
 .idea/
 *.swp

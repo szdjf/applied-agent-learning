@@ -25,9 +25,12 @@ RE_WB = re.compile(r"<!--\s*wb=(?P<file>[^:>]+):(?P<line>\d+)\s*-->")
 RE_PLAN_TASK = re.compile(
     r"^\s*- \[(?P<mark>[ xX])\] \[(?P<dir>[^\]]+)\] (?P<title>.*?) \((?P<min>\d+)min\)"
 )
-# 拆解步骤行：`  - 文字`。缩进 2 格起（任务行缩进 0~1 格能区分开），
-# 后面不能紧跟 `[`——那是任务行的 `- [ ]`，别把任务当成步骤。
-RE_PLAN_STEP = re.compile(r"^\s{2,}- (?!\[)(?P<text>.+?)\s*$")
+# 拆解步骤行：`  - 文字`，或者带勾选框的 `  - [ ] 文字` / `  - [x] 文字`。缩进 2 格起。
+# 勾选框是可选的：模型生成的步骤不带，手写的往往带——两种都得认，
+# 之前写死"后面不能紧跟 `[`"，结果手写的 `  - [x] 安装 loguru` 变成了隐形行。
+# 不怕把任务行误认成步骤：任务行是 `[方向] 标题 (Nmin)` 结构，解析时先用
+# RE_PLAN_TASK 抢判一遍（见 parse_plan / set_plan_steps / toggle_plan_step）。
+RE_PLAN_STEP = re.compile(r"^\s{2,}- (?:\[(?P<mark>[ xX])\]\s*)?(?P<text>.+?)\s*$")
 RE_PLAN_HOURS = re.compile(r"^- 可用时长：\s*(?P<h>[\d.]+)")
 RE_PLAN_TIME = re.compile(r"^- 生成时间：\s*(?P<t>.+?)\s*$")
 RE_DATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -71,6 +74,18 @@ class DocTask:
 
 
 @dataclass
+class PlanStep:
+    """一条任务的拆解步骤（"这条大任务具体怎么做"的一小步）。
+
+    勾选状态就存在计划 md 里（`  - [x] 文字`）——既然存了状态，就得让人改：
+    页面上点一下翻转，只动计划文件，不碰规划文档。
+    """
+
+    text: str
+    checked: bool = False
+
+
+@dataclass
 class PlanTask:
     """每日计划里的一条任务。"""
 
@@ -84,9 +99,9 @@ class PlanTask:
     src: str | None = None  # 文件名:行号；手动任务为 None
     wb: str | None = None  # 回写标记 文件名:行号
     raw: str = ""  # 原始整行（不含换行符）
-    # 拆解步骤：点页面上的任务标题时由模型生成，写在任务行下面（`  - 文字`）。
-    # 只是"怎么做"的提示，不是任务——不计时长、不参与回写、不进统计。
-    steps: list[str] = field(default_factory=list)
+    # 拆解步骤：模型生成（点任务标题）或你自己手写，写在任务行下面。
+    # 带勾选态、可以勾，但**不是任务**——没有 src、不计时长、不参与回写、不进统计。
+    steps: list[PlanStep] = field(default_factory=list)
 
 
 @dataclass
@@ -221,6 +236,39 @@ def doc_progress(tasks: list[DocTask]) -> tuple[int, int]:
     return sum(1 for t in todo if t.checked), len(todo)
 
 
+def _section_of(path: Path, line: int) -> str:
+    """往上找离某一行最近的标题（`#` / `##` / `###`），给摘要用。找不到返回空串。"""
+    text = path.read_text(encoding="utf-8").splitlines()
+    for i in range(min(line, len(text)) - 1, -1, -1):
+        s = text[i].strip()
+        if s.startswith("#"):
+            return s.lstrip("#").strip()
+    return ""
+
+
+def doc_digest(plan_dir: Path, directions: dict[str, str] | None = None) -> str:
+    """把每份规划文档压成一行摘要：方向、完成度、当前章节、下一条未完成任务。
+
+    对话场景用它替代全文——问题没点到任何方向/文件名时只送这个，
+    不把几万字文档全塞进提示词（详见 agent.build_chat_docs）。
+    """
+    directions = directions or {}
+    lines: list[str] = []
+    for path in scan_docs(plan_dir):
+        tasks = parse_doc(path)
+        done, total = doc_progress(tasks)
+        direction = directions.get(path.name) or guess_direction(path.name)
+        pending = [t for t in tasks if t.executable and not t.checked]
+        if pending:
+            section = _section_of(path, pending[0].line)
+            where = f"当前章节「{section}」，" if section else ""
+            nxt = f"{where}下一条未完成：{pending[0].text}（{pending[0].minutes}min）"
+        else:
+            nxt = "已无未完成任务"
+        lines.append(f"- {path.name}（方向：{direction}）：完成 {done}/{total}；{nxt}")
+    return "\n".join(lines) or "（规划文档目录为空）"
+
+
 def _similar(a: str, b: str) -> bool:
     """宽松比较两个任务名是否指同一条（模型可能略微改写标题）。"""
     x = _clean_text(a).replace(" ", "")
@@ -329,16 +377,26 @@ def parse_plan(text: str) -> list[PlanTask]:
         if not m:
             continue
         reason = None
-        steps: list[str] = []
+        steps: list[PlanStep] = []
         for follow in lines[idx + 1 :]:
             stripped = follow.strip()
             if stripped.startswith(">"):
                 if reason is None:
                     reason = stripped.lstrip(">").strip()
                 continue
+            # 下一行又是任务行 → 当前任务的续行区间到头了。
+            # RE_PLAN_STEP 放宽后连 `  - [x] 文字` 都认，而任务行也长这样开头，
+            # 必须先用 RE_PLAN_TASK 抢判一次，别把下一条任务当成步骤吞掉。
+            if RE_PLAN_TASK.match(follow):
+                break
             step_m = RE_PLAN_STEP.match(follow)
             if step_m:
-                steps.append(step_m.group("text").strip())
+                steps.append(
+                    PlanStep(
+                        text=step_m.group("text").strip(),
+                        checked=(step_m.group("mark") or "").lower() == "x",
+                    )
+                )
                 continue
             # 空行跳过（续行之间允许空行），遇到别的正文就停
             if stripped:
@@ -454,7 +512,7 @@ def render_plan(day: str, hours: float, tasks: list[PlanTask]) -> str:
             if t.reason:
                 out.append(f"  > {t.reason}")
             for step in t.steps:
-                out.append(f"  - {step}")
+                out.append(f"  - [{'x' if step.checked else ' '}] {step.text}")
         out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 
@@ -477,9 +535,18 @@ def set_plan_steps(day: str, line: int, steps: list[str]) -> None:
     ):
         end += 1
 
+    # 旧步骤里已经勾掉的，文字一样的就在新步骤上保住这个勾：重新拆解往往只是改措辞，
+    # 不该把你辛苦勾掉的进度清零。对不上的当新步骤，从 `- [ ]` 开始。
+    done: set[str] = set()
+    for l in lines[start:end]:
+        sm = RE_PLAN_STEP.match(l)
+        if sm and (sm.group("mark") or "").lower() == "x":
+            done.add(sm.group("text").strip())
+
     # 保留理由行（非步骤的续行），步骤整段换成新的
     keep = [l for l in lines[start:end] if not RE_PLAN_STEP.match(l)]
-    lines[start:end] = keep + [f"  - {s}" for s in steps]
+    new = [f"  - [{'x' if s in done else ' '}] {s}" for s in steps]
+    lines[start:end] = keep + new
     _atomic_write(plan_path(day), "\n".join(lines) + "\n")
 
 
@@ -518,6 +585,80 @@ def toggle_plan_task(day: str, line: int) -> PlanTask:
         if task.line == line:
             return task
     raise PlanIOError("这一行已经不是任务了，请刷新页面")
+
+
+def toggle_plan_step(day: str, line: int, index: int) -> PlanTask:
+    """翻转某条任务第 index 个步骤的勾选态（0-based），写回文件。
+
+    输入：日期、任务行号（1-based）、步骤下标（按文件里出现的先后顺序，0-based）。
+    输出：改后的 PlanTask（页面拿新的 steps 刷新）。
+    失败时：行号/下标对不上 → PlanIOError（页面提示刷新）。
+    只动计划文件，不碰规划文档——步骤不是任务，没有 src、不计时长、不进统计。
+    """
+    lines = _read_plan_lines(day)
+    if line < 1 or line > len(lines) or not RE_PLAN_TASK.match(lines[line - 1]):
+        raise PlanIOError("文件已被修改，请刷新页面")
+
+    # 按文件顺序收齐这条任务名下的步骤行下标（理由行 `>` 跳过，不占下标）
+    idxs: list[int] = []
+    end = line
+    while end < len(lines) and (
+        lines[end].strip().startswith(">") or RE_PLAN_STEP.match(lines[end])
+    ):
+        if RE_PLAN_STEP.match(lines[end]):
+            idxs.append(end)
+        end += 1
+
+    if index < 0 or index >= len(idxs):
+        raise PlanIOError("这一步已经不在文件里了，请刷新页面")
+
+    i = idxs[index]
+    sm = RE_PLAN_STEP.match(lines[i])
+    mark = " " if (sm.group("mark") or "").lower() == "x" else "x"
+    if sm.group("mark") is None:
+        # 老格式 `  - 文字`（没有方括号）→ 在正文前补一个勾选框上去
+        pos = sm.start("text")
+        lines[i] = f"{lines[i][:pos]}[{mark}] {lines[i][pos:]}"
+    else:
+        # 只替换方括号里那一个字符，缩进和正文原样保留
+        lines[i] = lines[i][: sm.start("mark")] + mark + lines[i][ sm.end("mark") :]
+    _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+    for task in parse_plan("\n".join(lines)):
+        if task.line == line:
+            return task
+    raise PlanIOError("这一行已经不是任务了，请刷新页面")
+
+
+def retag_plan_directions(filename: str, new_dir: str) -> int:
+    """把计划里所有 `src` 指向 filename 的任务行，方向标签改成 new_dir。
+
+    输入：规划文档文件名（如 `数据开发学习路线.md`）、新方向。
+    输出：改了几行（0 = 没有任何计划引用它）。
+    只在素材页改了方向标签后调用。
+
+    为什么需要它：计划行里的 `[方向]` 是**生成那一刻的快照**，不是活引用。
+    素材页改了方向、计划里却还显示旧标签，会让人以为改了没用（实测踩过）。
+    这里把历史计划一并回填，让两边对上。
+    勾选态、时长、src/wb 注释一律原样保留，只换方括号里那几个字。
+    """
+    changed = 0
+    for day in list_plan_dates():
+        lines = _read_plan_lines(day)
+        touched = False
+        for i, line in enumerate(lines):
+            m = RE_PLAN_TASK.match(line)
+            if not m or m.group("dir") == new_dir:
+                continue
+            src_m = RE_SRC.search(line)
+            if not src_m or src_m.group("file") != filename:
+                continue
+            lines[i] = line[: m.start("dir")] + new_dir + line[m.end("dir") :]
+            touched = True
+            changed += 1
+        if touched:
+            _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+    return changed
 
 
 def delete_plan_task(day: str, line: int) -> None:
@@ -651,7 +792,10 @@ def writeback(
         return WritebackResult(src=src, status="failed", reason=f"文件不存在：{parsed[0]}")
 
     # 1. 从 src 指向的原文解析 K 次（拿不到就按 K=1 处理，后面定位会给出原因）
-    doc_task, _ = resolve_doc_ref(plan_dir, src)
+    # **这里必须和下面第 5 步一样带上 hint**：不带的话，src 行号一漂移就会读错 K——
+    # 漂到另一条任务上，会把人家的 repeat 当成自己的（偏大 → 回写永久 pending；
+    # 偏小 → 没做够次数就提前回写）；漂到说明段上则静默退化成 K=1。
+    doc_task, _ = resolve_doc_ref(plan_dir, src, hint)
     k = doc_task.repeat if doc_task else 1
 
     # 2. 收集所有引用同一个 src 的当日任务行
@@ -664,8 +808,11 @@ def writeback(
             reason=f"还差 {k - len(refs)} 次未排",
         )
 
-    # 3/4. 还有没勾完的 → 不回写
-    if any(not r.checked for r in refs):
+    # 3/4. 勾够 K 次才回写（不看那些没勾的引用行）。
+    # 原来写的是 any(未勾) → pending，但同一条 src 可能被排进不同天的计划
+    # （今天做一次、明天又排一次），后来那张计划没勾就会把回写永久卡住。
+    # 改成"已勾数 ≥ K"：既不放松"要做够 K 次"的要求，也不会被多排的那天拖死。
+    if len([r for r in refs if r.checked]) < k:
         return WritebackResult(src=src, status="pending")
 
     # 5. 全部满足 → 定位并改写规划文档
@@ -716,10 +863,13 @@ def _remove_wb(src: str) -> None:
             _atomic_write(plan_path(day), "\n".join(lines) + "\n")
 
 
-def revert_writeback(plan_dir: Path, src: str) -> WritebackResult:
+def revert_writeback(
+    plan_dir: Path, src: str, hint: str | None = None
+) -> WritebackResult:
     """撤销回写：取消勾选时把规划文档里被程序盖的 `- [x]` 改回 `- [ ]`。
 
-    输入：规划文档目录、src（文件名:行号，取自 plan 行的 wb 标记）。
+    输入：规划文档目录、src（文件名:行号，取自 plan 行的 wb 标记）、
+          hint（计划里的任务标题——和 writeback 一样，行号漂移时靠名字找回那一行）。
     输出：WritebackResult，status ∈ reverted / failed。
     判定依据：plan 行末尾的 `<!-- wb=... -->`。有它才说明这个完成态是程序写的，
     才敢撤回；没有就不动，免得抹掉你自己在编辑器里勾的进度。
@@ -727,7 +877,7 @@ def revert_writeback(plan_dir: Path, src: str) -> WritebackResult:
     if not parse_src(src):
         return WritebackResult(src=src, status="failed", reason="来源格式不对")
 
-    target, reason = resolve_doc_ref(plan_dir, src)
+    target, reason = resolve_doc_ref(plan_dir, src, hint)
     if target is None:
         return WritebackResult(src=src, status="failed", reason=reason)
 

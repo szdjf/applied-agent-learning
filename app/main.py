@@ -4,17 +4,21 @@
 都在服务层（mdio.py / agent.py / jobs.py）。业务路由在开发第 3~5 步逐步挂上。
 """
 
+import hashlib
+import hmac
 import json
 import re
 from contextlib import asynccontextmanager
 from datetime import date as date_cls
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import config
+import httpx
 from app import agent, jobs, mdio
 from app.database import SessionLocal, get_db, init_db
-from app.models import ChatMessage, ChatSession, DocMeta, Note, Setting
+from app.models import ChatMessage, ChatSession, DocMeta, LLMUsage, Note, Setting
 from app.schemas import (
     ActionRunIn,
     ActionView,
@@ -33,7 +37,9 @@ from app.schemas import (
     GenerateIn,
     JobCreatedOut,
     JobStatus,
+    LLMChoiceOut,
     LLMIn,
+    LLMModelsOut,
     LLMOut,
     LLMProviderOut,
     LLMTestOut,
@@ -44,12 +50,17 @@ from app.schemas import (
     PlanDetail,
     PlanGroups,
     PlanStats,
+    PlanStepView,
     PlanTaskView,
+    QuotaOut,
     SettingIn,
     SettingsOut,
     TaskIn,
     ToggleIn,
     ToggleResult,
+    UsageDayOut,
+    UsageOut,
+    UsageSceneOut,
     WritebackView,
 )
 from fastapi import Depends, FastAPI, HTTPException
@@ -67,7 +78,28 @@ async def lifespan(_app: FastAPI):
     config.PLANS_DIR.mkdir(parents=True, exist_ok=True)
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
+    agent.set_usage_sink(_record_usage)  # 接上 token 记账旁路（写 llm_usage 表）
+    _prune_usage()
     yield
+    agent.set_usage_sink(None)
+
+
+def _prune_usage() -> None:
+    """清掉超期的 token 明细（config.USAGE_KEEP_DAYS 天前的），启动时顺手做一次。
+
+    每次调用都记一行，不清的话表会一直涨；用量页只看趋势，留一个月足够。
+    清不掉的（表都还没建）就当没事发生——不因为清理失败而挡启动。
+    """
+    try:
+        cutoff = (date_cls.today() - timedelta(days=config.USAGE_KEEP_DAYS)).isoformat()
+        db = SessionLocal()
+        try:
+            db.query(LLMUsage).filter(LLMUsage.day < cutoff).delete()
+            db.commit()
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 —— 清理是可选维护，不该影响启动
+        pass
 
 
 app = FastAPI(
@@ -105,6 +137,12 @@ def index() -> FileResponse:
 def materials() -> FileResponse:
     """学习素材页。"""
     return _page("materials.html")
+
+
+@app.get("/usage", include_in_schema=False)
+def usage_page() -> FileResponse:
+    """Token 用量页：今天烧了多少、余额还能用多少。"""
+    return _page("usage.html")
 
 
 # ================================================================ 服务层小工具
@@ -199,6 +237,8 @@ def get_settings(db: Session = Depends(get_db)) -> SettingsOut:
         plan_dir=str(plan_dir),
         plan_dir_exists=plan_dir.exists(),
         suggested_hours=config.suggest_hours(),
+        all_directions=config.ALL_DIRECTIONS,
+        default_direction=config.DEFAULT_DIRECTION,
     )
 
 
@@ -222,6 +262,8 @@ def update_settings(payload: SettingIn, db: Session = Depends(get_db)) -> Settin
         plan_dir=value,
         plan_dir_exists=True,
         suggested_hours=config.suggest_hours(),
+        all_directions=config.ALL_DIRECTIONS,
+        default_direction=config.DEFAULT_DIRECTION,
     )
 
 
@@ -288,7 +330,12 @@ def set_doc_direction(
     else:
         meta.direction = direction
     db.commit()
-    return OkOut()
+
+    # 计划行里的 [方向] 只是生成时的快照，这里顺手把历史计划一并回填，
+    # 免得素材页改了方向、计划里还显示旧标签（实测被当成"改了没用"）。
+    changed = mdio.retag_plan_directions(filename, direction)
+    message = f"已把 {changed} 条计划里的方向标签同步改成「{direction}」" if changed else None
+    return OkOut(message=message)
 
 
 # ================================================================ 模型配置
@@ -358,8 +405,27 @@ def _llm_out(db: Session) -> LLMOut:
                 has_key=bool(fields["api_key"]),
             )
         )
+    # 下拉里的「常用模型」：把 config.LLM_CHOICES 展开成可直接切的目标，
+    # is_active 用**这一家当前实际生效的模型名**去比（不是拿配置里的默认值比），
+    # 这样用户在【模型】弹窗里手改过模型名也不会误判当前项。
+    choices = []
+    for ch in config.LLM_CHOICES:
+        fields = _llm_fields(db, ch["provider"])
+        choices.append(
+            LLMChoiceOut(
+                key=ch["key"],
+                label=ch["label"],
+                provider=ch["provider"],
+                model=ch["model"],
+                has_key=bool(fields["api_key"]),
+                is_active=ch["provider"] == active and fields["model"] == ch["model"],
+            )
+        )
     return LLMOut(
-        active=active, active_label=config.LLM_PRESETS[active]["label"], providers=providers
+        active=active,
+        active_label=config.LLM_PRESETS[active]["label"],
+        providers=providers,
+        choices=choices,
     )
 
 
@@ -422,13 +488,496 @@ def test_llm(payload: LLMIn, db: Session = Depends(get_db)) -> LLMTestOut:
     """
     llm = _check_llm(payload, db)
     try:
-        reply = agent.call_llm(
-            [{"role": "user", "content": "只回复两个字：可用"}], json_mode=False, llm=llm
-        )
+        with agent.scene("测试"):  # 点【测试】也会烧 token，账上要能区分出来
+            reply = agent.call_llm(
+                [{"role": "user", "content": "只回复两个字：可用"}], json_mode=False, llm=llm
+            )
     except agent.AgentError as e:
         # 502：错在对面（地址不通 / Key 不对 / 模型名不存在），不在我们的代码
         raise HTTPException(status_code=502, detail=str(e))
     return LLMTestOut(reply=reply.strip()[:40])
+
+
+@app.get("/api/llm/models", response_model=LLMModelsOut, tags=["模型"])
+def list_llm_models(provider: str, db: Session = Depends(get_db)) -> LLMModelsOut:
+    """列当前这家服务商的可用模型，供对话栏的模型下拉。
+
+    故意写成同步 def（agent.list_models 是同步 httpx，写成 async 会卡住事件循环）。
+    """
+    provider = (provider or "").strip()
+    if provider not in config.LLM_PRESETS:
+        raise HTTPException(status_code=400, detail=f"未知的模型供应商：{provider}")
+
+    llm = agent.LLMConfig(**_llm_fields(db, provider))
+    try:
+        models = agent.list_models(llm)
+    except agent.AgentError as e:
+        # 502：错在对面（地址不通 / Key 不对），不在我们的代码
+        raise HTTPException(status_code=502, detail=str(e))
+    return LLMModelsOut(provider=provider, current=llm.model, models=models)
+
+
+# ================================================================ 额度查询（需求 F48）
+
+
+def _num(v) -> float | None:
+    """余额字段转 float（接口给数字或带逗号的字符串都收，转不动回 None）。"""
+    if v is None or v == "":
+        return None
+    try:
+        return float(str(v).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _quota_json(r: httpx.Response) -> dict:
+    """把余额接口的响应体解析成 dict；不是 JSON 就当"被踢回登录页"处理。"""
+    try:
+        data = r.json()
+    except ValueError:
+        raise ValueError("余额接口返回的不是 JSON（多半是 Key 无效，被踢回了登录页）") from None
+    if not isinstance(data, dict):
+        raise ValueError("余额接口返回格式不认识（接口可能改版了）")
+    return data
+
+
+def _quota_deepseek(base_url: str, key: str, model: str = "") -> dict:
+    """DeepSeek 官方余额接口：GET {base_url}/user/balance（api-docs.deepseek.com）。
+
+    第三个参数 model 是分派表统一签名用的（方舟那家要用），这家不看它。
+    """
+    r = httpx.get(
+        base_url.rstrip("/") + "/user/balance",
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=config.QUOTA_TIMEOUT_S,
+    )
+    r.raise_for_status()
+    data = _quota_json(r)
+    info = (data.get("balance_infos") or [{}])[0]
+    amount = _num(info.get("total_balance"))
+    if amount is None:
+        raise ValueError("余额接口返回里没有 total_balance 字段")
+    return {
+        "amount": amount,
+        "currency": info.get("currency") or "CNY",
+        "granted": _num(info.get("granted_balance")),
+        "topped_up": _num(info.get("topped_up_balance")),
+        "is_available": data.get("is_available"),
+    }
+
+
+def _quota_glm(_base_url: str, key: str, model: str = "") -> dict:
+    """智谱：开放平台没有余额接口，走**控制台报表**接口（CodexBar #3109 实测可用）。
+
+    这是 best-effort 的野路子，对面改版就失效——失效时如实报错，不猜数字。
+    第三个参数 model 是分派表统一签名用的（方舟那家要用），这家不看它。
+    """
+    r = httpx.get(
+        config.GLM_BALANCE_URL,
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=config.QUOTA_TIMEOUT_S,
+    )
+    r.raise_for_status()
+    data = _quota_json(r)
+    if data.get("success") is False or data.get("code") not in (None, 200):
+        raise ValueError(f"余额接口返回失败：{data.get('msg') or data.get('code')}")
+    # 字段包在 data 里（实测 2026-09-30：{code, msg, data:{availableBalance, balance,
+    # giveAmount, rechargeAmount, totalSpendAmount, ...}, success}）——兼容两层写法
+    inner = data.get("data") if isinstance(data.get("data"), dict) else data
+    amount = _num(inner.get("availableBalance"))
+    if amount is None:
+        amount = _num(inner.get("balance"))
+    if amount is None:
+        raise ValueError("余额接口返回里没有可用余额字段（Key 无效或接口改版？）")
+    out = {"amount": amount, "currency": "CNY"}
+    # 顺手把 明细 也带回去：赠送 / 充值 / 累计已花（面板里当第二行小字）
+    for src, dst in (("giveAmount", "granted"), ("rechargeAmount", "topped_up"), ("totalSpendAmount", "spent")):
+        v = _num(inner.get(src))
+        if v is not None:
+            out[dst] = v
+    return out
+
+
+# ---- 火山方舟免费额度（OpenAPI + AK/SK 签名）--------------------------
+# 为什么非要 AK/SK：2026-10 实测方舟 API Key 调管控面接口一律 400 InvalidAuthorization，
+# 聊天接口响应头也不含额度字段。签名算法照官方 volc-openapi-demos/signature/python 移植。
+_ARK_CT = "application/json; charset=UTF-8"
+
+
+def _ark_headers(query: dict, body: bytes) -> dict:
+    """构造方舟 OpenAPI 需要的四个签名头（HMAC-SHA256，Service=ark / Region=cn-beijing）。
+
+    签的对象是 `POST /?Action=..&Version=..` + JSON 原始字节；content-type / host /
+    x-content-sha256 / x-date 都进签名——发送时少一个或改一个，对面就 401。
+    """
+    x_date = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    short = x_date[:8]
+    payload = hashlib.sha256(body).hexdigest()
+    canon_headers = (
+        f"content-type:{_ARK_CT}\n"
+        f"host:{config.ARK_OPENAPI_HOST}\n"
+        f"x-content-sha256:{payload}\n"
+        f"x-date:{x_date}\n"
+    )
+    signed = "content-type;host;x-content-sha256;x-date"
+    canon_query = "&".join(f"{k}={quote(str(query[k]), safe='-_.~')}" for k in sorted(query))
+    canon = "\n".join(["POST", "/", canon_query, canon_headers, signed, payload])
+    scope = f"{short}/{config.ARK_OPENAPI_REGION}/{config.ARK_OPENAPI_SERVICE}/request"
+    to_sign = "\n".join(
+        ["HMAC-SHA256", x_date, scope, hashlib.sha256(canon.encode()).hexdigest()]
+    )
+    # 签名密钥链固定四层：SK → date → region → service → "request"（火山引擎签名文档定死）
+    key = config.VOLC_SECRET_KEY.encode()
+    for part in (short, config.ARK_OPENAPI_REGION, config.ARK_OPENAPI_SERVICE, "request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return {
+        "Content-Type": _ARK_CT,
+        "X-Date": x_date,
+        "X-Content-Sha256": payload,
+        "Authorization": (
+            f"HMAC-SHA256 Credential={config.VOLC_ACCESS_KEY}/{scope}, "
+            f"SignedHeaders={signed}, Signature={sig}"
+        ),
+    }
+
+
+def _ark_post(action: str, body: dict) -> dict:
+    """调一次方舟 OpenAPI，返回 Result。对端报错翻成 ValueError（展示件，别抛 500）。"""
+    if not (config.VOLC_ACCESS_KEY and config.VOLC_SECRET_KEY):
+        raise ValueError(
+            "查方舟免费额度要火山引擎密钥：在 .env 里填 VOLC_ACCESS_KEY / VOLC_SECRET_KEY"
+            "（方舟 API Key 查不了额度；调模型仍用它，互不影响）"
+        )
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    url = f"https://{config.ARK_OPENAPI_HOST}/?Action={action}&Version=2024-01-01"
+    r = httpx.post(
+        url, content=raw, headers=_ark_headers({"Action": action, "Version": "2024-01-01"}, raw),
+        timeout=config.QUOTA_TIMEOUT_S,
+    )
+    try:
+        data = r.json()
+    except ValueError:
+        raise ValueError("方舟额度接口返回的不是 JSON（AK/SK 不对？或被踢回登录页）") from None
+    if not isinstance(data, dict):
+        raise ValueError("方舟额度接口返回格式不认识（接口可能改版了）")
+    err = (data.get("ResponseMetadata") or {}).get("Error")
+    if err:
+        raise ValueError(f"方舟额度接口报错：{err.get('Code')}（{err.get('Message')}）")
+    if r.status_code != 200:
+        raise ValueError(f"方舟额度接口返回 HTTP {r.status_code}")
+    return data.get("Result") or {}
+
+
+def _ark_free_quota(model: str) -> dict:
+    """查方舟某个模型的**免费推理额度**（安心体验 / 免费资源包），单位 token。
+
+    两个实测出来的坑：① 控制台 Model ID 带日期后缀（deepseek-v4-1-flash-260910），
+    这接口只认基础模型名（deepseek-v4-1-flash），带后缀直接 404 ResourceNotFound；
+    ② 免费额度的真源是 FreeResourcePackItems 里 Type=FreeInference 那条
+    （实测 InitialInferenceFreeUsage 多数模型为 null）。拿不到就如实报错，不猜数字。
+    """
+    base = re.sub(r"-\d{6}$", "", model or "")
+    names = [n for n in dict.fromkeys([base, model]) if n]  # 去重保序：正常只请求一次
+    item, last = None, None
+    for name in names:
+        try:
+            result = _ark_post(
+                "GetModelActivation", {"FoundationModelName": name, "WithFreeUsage": True}
+            )
+        except ValueError as e:
+            if "ResourceNotFound" not in str(e):
+                raise
+            last = e  # 这个名字不认就换下一个，都不认才报错
+            continue
+        item = (result or {}).get("Item")
+        if item:
+            break
+    if not item:
+        raise last or ValueError(f"方舟查不到模型 {model} 的开通详情")
+
+    packs = [p for p in (item.get("FreeResourcePackItems") or []) if p.get("Type") == "FreeInference"]
+    if packs:
+        total = sum(int(p.get("Total") or 0) for p in packs)
+        consumed = sum(int(p.get("Consumed") or 0) for p in packs)
+        sync = str(packs[0].get("SyncTime") or "")
+    else:  # 兜底：个别模型把额度放在 InitialInferenceFreeUsage
+        free = item.get("InitialInferenceFreeUsage") or {}
+        total = int(free.get("Total") or 0)
+        consumed = int(free.get("Consumed") or 0)
+        sync = ""
+    if total <= 0 and consumed <= 0:
+        raise ValueError(f"方舟的 {model} 没有免费推理额度（这模型不送，只能按量付费）")
+
+    note = f"方舟免费推理额度：已用 {consumed:,} / 共 {total:,} tokens"
+    if sync:
+        note += f"（同步 {sync[5:16].replace('T', ' ')}）"
+    if consumed >= total:
+        note += "，额度已用尽"
+    return {
+        "tokens_left": max(total - consumed, 0),  # 超支按 0 显示，超了多少上面那行写着
+        "free_total": total,
+        "free_used": consumed,
+        "note": note,
+        "is_available": consumed < total,
+    }
+
+
+def _quota_custom(base_url: str, key: str, model: str = "") -> dict:
+    """自定义（中转站）没有统一的余额标准，试 OpenAI 风格的 /dashboard/billing/*；都不通就说不支持。
+
+    火山方舟是特例：钱包余额确实查不了（API Key 不认），但**免费推理额度**有正路，
+    所以先按方舟分走，别白试下面那两个 billing 接口。
+    """
+    if "volces.com" in (base_url or ""):
+        return _ark_free_quota(model)
+    headers = {"Authorization": f"Bearer {key}"}
+    for path, field, note in (
+        (
+            "/dashboard/billing/subscription",
+            "hard_limit_usd",
+            "中转站口径：OpenAI 风格的总额度（美元），仅供参考",
+        ),
+        (
+            "/dashboard/billing/credit_grants",
+            "total_available",
+            "中转站口径：剩余额度（美元），仅供参考",
+        ),
+    ):
+        try:
+            r = httpx.get(
+                base_url.rstrip("/") + path, headers=headers, timeout=config.QUOTA_TIMEOUT_S
+            )
+            if r.status_code != 200:
+                continue
+            data = _quota_json(r)
+        except (httpx.HTTPError, ValueError):
+            continue  # 这条路不通就换下一条，最后统一说不支持
+        amount = _num(data.get(field))
+        if amount is not None:
+            return {"amount": amount, "currency": "USD", "note": note}
+    raise ValueError(
+        "这家中转站没提供余额查询接口（/dashboard/billing/* 都不通）——去它的控制台看额度吧"
+    )
+
+
+def _quota_note(e: Exception) -> str:
+    """把查询失败翻成人话（额度是展示件，报错文案要能直接指导下一步）。"""
+    if isinstance(e, httpx.TimeoutException):
+        return f"查余额超时（{config.QUOTA_TIMEOUT_S} 秒没响应）——稍后点【刷新】再试"
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        hint = "Key 可能无效，点【模型】检查一下" if code in (401, 403) else "稍后再试"
+        return f"余额接口返回 HTTP {code}（{hint}）"
+    if isinstance(e, httpx.HTTPError):
+        return f"连不上余额接口：{e.__class__.__name__}（网络问题？）"
+    if isinstance(e, ValueError):
+        return str(e)
+    return f"查询失败：{e.__class__.__name__}"
+
+
+# 按供应商分派到各自的查询函数（键 == config.LLM_PRESETS 的键）
+_QUOTA_FETCH = {"glm": _quota_glm, "deepseek": _quota_deepseek, "custom": _quota_custom}
+
+
+@app.get("/api/llm/quota", response_model=QuotaOut, tags=["模型"])
+def get_llm_quota(db: Session = Depends(get_db)) -> QuotaOut:
+    """当前启用模型的账户余额（顶栏额度胶囊用，需求 F48）。
+
+    best-effort：查不到一律 200 + ok=false + note 写中文原因，绝不 500——额度只是
+    个展示件，对面接口挂了不该拖垮页面。故意写成同步 def（httpx 同步直连，理由同
+    test_llm）；Key 只发给对面，不回传前端。
+    """
+    provider = _llm_active(db)
+    fields = _llm_fields(db, provider)
+    base = dict(
+        provider=provider,
+        label=config.LLM_PRESETS[provider]["label"],
+        model=fields["model"],
+        checked_at=datetime.now().isoformat(timespec="seconds"),
+    )
+    if not fields["api_key"]:
+        return QuotaOut(ok=False, note="还没配 API Key——点右边【模型】填一个", **base)
+    if not fields["base_url"]:
+        return QuotaOut(ok=False, note="这家还没填接口地址——点【模型】补上", **base)
+    try:
+        info = _QUOTA_FETCH[provider](fields["base_url"], fields["api_key"], fields["model"])
+    except Exception as e:  # noqa: BLE001 —— best-effort 展示件，任何失败都翻成 note
+        return QuotaOut(ok=False, note=_quota_note(e), **base)
+    amount = info.get("amount")
+    if provider == "glm" and amount == 0:
+        # 智谱免费档（glm-4-flash）不扣余额，0 也能用——别让红字吓退开箱用户
+        info["note"] = "余额为 0：glm-4-flash 这类免费档照常能用，换收费模型才需要充值"
+    # 方舟免费额度直接报 token 数（真源），原样返回；折算只对"余额是钱"的那几家做
+    direct = info.pop("tokens_left", None)
+    info.pop("free_total", None)  # 明细已经写进 note 了，schema 没这两个字段
+    info.pop("free_used", None)
+    pin, pout = config.token_price(fields["model"])
+    if direct is not None:
+        tokens_left, price_note = int(direct), None  # 接口给的真值，不是估算——别标"按单价折算"
+        low = tokens_left <= config.QUOTA_LOW_TOKENS
+    elif amount is not None:
+        # 顶栏胶囊要直接显示"还剩多少 token"，所以服务端顺手折算好（前端不做业务计算）
+        tokens_left = config.tokens_affordable(float(amount), fields["model"])
+        price_note = (
+            f"按单价估算：输入 {pin} / 输出 {pout} 元每百万 token（各家会调价，"
+            f"配置在 config.TOKEN_PRICE_PER_MTOK）"
+        )
+        low = amount < config.QUOTA_LOW_AMOUNT
+    else:
+        tokens_left, price_note, low = None, None, False
+    return QuotaOut(
+        ok=True,
+        low=low,
+        tokens_left=tokens_left,
+        price_note=price_note,
+        **{**base, **info},
+    )
+
+
+# ================================================================ Token 用量与折算
+
+
+def _record_usage(info: dict) -> None:
+    """token 记账钩子：把 agent 交来的一次调用写进 llm_usage 表。
+
+    自己开 session（agent 那边是后台 job 线程，不能借用请求的 session），
+    **任何失败都吞掉**——这是旁路，模型都调完了，写库失败不该让用户看到报错。
+    """
+    try:
+        db = SessionLocal()
+        try:
+            db.add(
+                LLMUsage(
+                    day=str(info.get("day") or date_cls.today().isoformat()),
+                    scene=str(info.get("scene") or "其他")[:20],
+                    provider=_provider_of_model(str(info.get("model") or "")),
+                    model=str(info.get("model") or "")[:80],
+                    prompt_tokens=int(info.get("prompt_tokens") or 0),
+                    completion_tokens=int(info.get("completion_tokens") or 0),
+                    total_tokens=int(info.get("total_tokens") or 0),
+                    cost=float(info.get("cost") or 0.0),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 —— 旁路，绝不外泄
+        pass
+
+
+def _provider_of_model(model: str) -> str:
+    """从模型名反推是哪一家（记账时顺带标上，用量页按家分组时用）。
+
+    认不出来就返回空串——不要瞎猜成"glm"，中转站的模型名五花八门，猜错比不猜更糟。
+    """
+    for key, preset in config.LLM_PRESETS.items():
+        if key != "custom" and preset.get("model") and preset["model"].lower() in model.lower():
+            return key
+    return ""
+
+
+def _usage_sum(rows: list, scene: str) -> UsageSceneOut:
+    """把若干行 llm_usage 汇总成一条（by 场景的分组、by 天的分组、逐条明细共用它）。
+
+    calls 用"行数"而不是累加某一列——表里没有 calls 列，每行就是一次调用。
+    """
+    return UsageSceneOut(
+        scene=scene,
+        calls=len(rows),
+        prompt_tokens=sum(int(r.prompt_tokens or 0) for r in rows),
+        completion_tokens=sum(int(r.completion_tokens or 0) for r in rows),
+        total_tokens=sum(int(r.total_tokens or 0) for r in rows),
+        cost=round(sum(float(r.cost or 0) for r in rows), 4),
+    )
+
+
+@app.get("/api/llm/usage", response_model=UsageOut, tags=["模型"])
+def get_llm_usage(
+    days_back: int = 14, db: Session = Depends(get_db)
+) -> UsageOut:
+    """token 用量：今天烧了多少 + 最近几天趋势 + 余额还能买多少 token。
+
+    days_back 是往前看几天（含今天），默认 14，上限 90——防止有人传个 9999
+    把整张表拉出来。余额那部分是 best-effort（同 /api/llm/quota 的口径，查不到就
+    quota_ok=false，如实说查不到，不猜数字）。
+    """
+    days_back = max(1, min(int(days_back or 14), 90))
+    today = date_cls.today().isoformat()
+    since = (date_cls.today() - timedelta(days=days_back - 1)).isoformat()
+
+    rows = (
+        db.query(LLMUsage)
+        .filter(LLMUsage.day >= since)
+        .order_by(LLMUsage.created_at.desc(), LLMUsage.id.desc())
+        .all()
+    )
+
+    # 今天：分组给"场景细分"，不分组给总量
+    today_rows = [r for r in rows if r.day == today]
+    scenes: list[UsageSceneOut] = []
+    for name in sorted({r.scene for r in today_rows}):
+        scenes.append(_usage_sum([r for r in today_rows if r.scene == name], name))
+    today_total = _usage_sum(today_rows, "今日合计") if today_rows else None
+
+    # 趋势：按天分组（rows 已按时间倒序，这里再正序输出，图表从左往右画）
+    days: list[UsageDayOut] = []
+    for name in sorted({r.day for r in rows}):
+        s = _usage_sum([r for r in rows if r.day == name], name)
+        days.append(UsageDayOut(day=name, calls=s.calls, total_tokens=s.total_tokens, cost=s.cost))
+
+    # 最近的调用：每行一次（不合并），用量页"明细"表按时间倒序显示
+    recent = [_usage_sum([r], r.scene) for r in rows[:50]]
+
+    # 余额折算：只查一次，且只在需要时查（前端只要余额不要趋势时也能复用）
+    provider = _llm_active(db)
+    fields = _llm_fields(db, provider)
+    base = {"model": fields["model"], "label": config.LLM_PRESETS[provider]["label"]}
+    token_left: int | None = None
+    amount: float | None = None
+    currency: str | None = None
+    quota_ok = False
+    quota_note: str | None = None
+    quota_low = False
+    if fields["api_key"] and fields["base_url"]:
+        try:
+            info = _QUOTA_FETCH[provider](fields["base_url"], fields["api_key"], fields["model"])
+            quota_ok = True
+            amount = info.get("amount")
+            currency = info.get("currency") or "CNY"
+            direct = info.get("tokens_left")  # 方舟免费额度：接口直接给 token 数，别再折算
+            if direct is not None:
+                token_left = int(direct)
+                quota_low = token_left <= config.QUOTA_LOW_TOKENS
+                quota_note = info.get("note")
+            elif amount is not None:
+                # currency 可能是美元，美元单价表没有 → 只在人民币（或没币种）时折算
+                token_left = config.tokens_affordable(
+                    float(amount), fields["model"] if currency == "CNY" else ""
+                )
+                quota_low = amount < config.QUOTA_LOW_AMOUNT
+                if token_left is None:
+                    quota_note = f"{fields['model']} 是免费档，token 不限量"
+        except Exception as e:  # noqa: BLE001 —— best-effort 展示件
+            quota_note = _quota_note(e)
+    else:
+        quota_note = "还没配 API Key / 接口地址——点【模型】填一下"
+
+    return UsageOut(
+        today=today_total,
+        today_tokens=today_total.total_tokens if today_total else 0,
+        days=days,
+        scenes=scenes,
+        recent=recent,
+        days_back=days_back,
+        token_left=token_left,
+        amount=amount,
+        currency=currency,
+        quota_ok=quota_ok,
+        quota_note=quota_note,
+        low=quota_low,
+        **base,
+    )
 
 
 # ================================================================ 每日计划
@@ -462,7 +1011,7 @@ def _view(task: mdio.PlanTask) -> PlanTaskView:
         reason=task.reason,
         src=task.src,
         wb=task.wb,
-        steps=task.steps,
+        steps=[PlanStepView(text=s.text, checked=s.checked) for s in task.steps],
     )
 
 
@@ -506,9 +1055,12 @@ def _plan_detail(day: str, db: Session) -> PlanDetail:
     def minutes_of(pred) -> int:
         return sum(t.minutes for t in tasks if pred(t))
 
-    m_main = minutes_of(lambda t: t.direction in config.MAIN_DIRECTIONS and t.task_type != "复习")
-    m_side = minutes_of(lambda t: t.direction in config.SIDE_DIRECTIONS and t.task_type != "复习")
-    m_review = minutes_of(lambda t: t.task_type == "复习")
+    # 分钟数直接复用分组函数 group_of()，别再自己按方向判一遍——
+    # 两套口径必然对不上：原来 side 只认 config.SIDE_DIRECTIONS，「未分类」两边都不算，
+    # 页面上 5 条挂在"后路"、分钟数却是 0，主线占比还虚高成 100%。
+    m_main = minutes_of(lambda t: mdio.group_of(t.direction, t.task_type) == "main")
+    m_side = minutes_of(lambda t: mdio.group_of(t.direction, t.task_type) == "side")
+    m_review = minutes_of(lambda t: mdio.group_of(t.direction, t.task_type) == "review")
     total_min = m_main + m_side + m_review
 
     today = date_cls.today()
@@ -710,13 +1262,15 @@ def breakdown_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanD
         raise HTTPException(status_code=409, detail="文件已被修改，请刷新页面")
 
     try:
-        steps = agent.breakdown_task(
-            task.title,
-            task.direction,
-            task.minutes,
-            mdio.doc_context(task.src, plan_dir),
-            _llm_config(db),
-        )
+        with agent.scene("拆解"):  # 记账旁路：账上要能分出"拆解"这笔
+            steps = agent.breakdown_task(
+                task.title,
+                task.direction,
+                task.minutes,
+                mdio.doc_context(task.src, plan_dir),
+                _llm_config(db),
+                mdio.read_profile(),
+            )
     except agent.AgentError as e:
         # 502：错在对端（模型交不出可用步骤 / 网络不通），不在我们的代码
         raise HTTPException(status_code=502, detail=str(e))
@@ -759,8 +1313,11 @@ def toggle_task(
         wb = mdio.writeback(plan_dir, task.src, task.title)
         writebacks.append(_wb_view(wb))
     elif not task.checked and current.wb:
-        # 取消勾选：只有这一行带 wb 标记（说明规划文档的完成态是程序盖的）才撤销回写
-        writebacks.append(_wb_view(mdio.revert_writeback(plan_dir, current.wb)))
+        # 取消勾选：只有这一行带 wb 标记（说明规划文档的完成态是程序盖的）才撤销回写。
+        # 任务名当 hint 一起传：规划文档行号漂移时靠名字找回那一行（同上面的 writeback）
+        writebacks.append(
+            _wb_view(mdio.revert_writeback(plan_dir, current.wb, current.title))
+        )
 
     if writebacks:
         # 回写 / 撤销都可能改了这一行（追加或去掉 <!-- wb=... -->），重新读一次拿最新状态
@@ -769,6 +1326,44 @@ def toggle_task(
         )
 
     return ToggleResult(task=_view(task), writebacks=writebacks, plan=_plan_detail(date, db))
+
+
+@app.patch(
+    "/api/plans/{date}/tasks/{line}/steps/{index}",
+    response_model=ToggleResult,
+    tags=["每日计划"],
+)
+def toggle_step(
+    date: str, line: int, index: int, db: Session = Depends(get_db)
+) -> ToggleResult:
+    """勾选 / 取消勾选一条任务的第 index 个小步骤（0-based，按文件里的先后顺序）。
+
+    两个约定：
+      · 全部步骤勾完 → **不自动替用户勾父任务**，只回 suggest_done=True，
+        由前端提醒"要不要把整条任务也标完成"（勾了会触发回写，得他自己点头）；
+      · 取消某一步**不会**反向取消父任务——那会误伤已经写进规划文档的进度。
+    步骤不是任务：只动计划文件，不碰规划文档。
+    失败时：400 未来日期不能勾 / 409 行号或下标对不上。
+    """
+    _check_day(date)
+    if date > date_cls.today().isoformat():
+        raise HTTPException(status_code=400, detail="未来日期不能勾选")
+
+    try:
+        task = mdio.toggle_plan_step(date, line, index)
+    except mdio.PlanIOError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    # 所有步骤都勾上了、而父任务还没勾 → 只回一个"建议标完成"的标记。
+    # 以前这里直接替用户勾上并回写，等于替他做了决定，用户明确要求改掉。
+    suggest_done = bool(task.steps and all(s.checked for s in task.steps) and not task.checked)
+
+    return ToggleResult(
+        task=_view(task),
+        writebacks=[],
+        plan=_plan_detail(date, db),
+        suggest_done=suggest_done,
+    )
 
 
 # ---------------------------------------------------------------- Agent 动作执行
@@ -1005,7 +1600,14 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
     mat = agent.collect_materials(
         plan_dir, [n.content for n in note_rows], [n.id for n in note_rows], target_day=today
     )
+    # 对话场景：文档按问题挑（点到方向/文件名才给全文，否则只给进度摘要）。
+    # collect_materials 给的是全量，生成管线要全量，对话不要——见 build_chat_docs。
+    mat.docs, mat.docs_note = agent.build_chat_docs(
+        question, plan_dir, _directions_map(db, plan_dir)
+    )
     mat.extra_request = agent.merge_requirements(_session_requests(db, session_id))
+    # 文档被筛小后重算历史预算——不然 3.2 万字符的全量文档会把"最近 7 天计划"挤成空
+    agent.trim_history(mat)
 
     history = [{"role": m.role, "content": m.content} for m in _chat_log(db, session_id)]
     messages = agent.build_chat_prompt(
@@ -1021,7 +1623,8 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
     db.commit()
 
     try:
-        reply, request, actions = agent.chat_reply(messages, _llm_config(db))
+        with agent.scene("对话"):  # 记账旁路：账上要能分出"对话"这笔
+            reply, request, actions = agent.chat_reply(messages, _llm_config(db))
     except agent.AgentError as e:
         raise HTTPException(status_code=502, detail=str(e))
 

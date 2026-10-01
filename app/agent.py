@@ -10,7 +10,9 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -18,6 +20,69 @@ from pathlib import Path
 import config
 import httpx
 from app import mdio
+
+# ---------------------------------------------------------------- token 记账旁路
+
+# 记账是**旁路**：agent 不碰数据库（分层纪律），所以这里只留一个钩子，由 main.py 在
+# 启动时注册一个写库函数。钩子没注册 / 抛异常都只吞掉——模型都调完了，记账失败
+# 绝不能把已经成功的功能搞挂。
+_USAGE_SINK: Callable[[dict], None] | None = None
+
+# 当前这次调用算"什么场景"。用 contextvar 而不是参数，是因为 scene 要一路穿过
+# call_llm_json → 三步管线 → 拆解/对话，中途不想给每个函数签名加一个参数；
+# contextvar 在各自线程里独立，后台 job 线程也照样能拿到自己那份（generate_plan
+# 内部自己 with scene("生成") 就行）。
+_SCENE: ContextVar[str] = ContextVar("llm_scene", default="其他")
+
+
+def set_usage_sink(fn: Callable[[dict], None] | None) -> None:
+    """注册 token 记账函数（main.py 启动时调一次；传 None 取消）。"""
+    global _USAGE_SINK
+    _USAGE_SINK = fn
+
+
+@contextmanager
+def scene(name: str) -> Iterator[None]:
+    """把后续的模型调用标记成某个场景（生成 / 对话 / 拆解 / 测试）。
+
+    用法：`with agent.scene("对话"): reply = agent.chat_reply(...)`。
+    只是给账本打个标签，不影响任何行为；退出时恢复上一层。
+    """
+    token = _SCENE.set(name)
+    try:
+        yield
+    finally:
+        _SCENE.reset(token)
+
+
+def _emit_usage(resp: dict, llm: "LLMConfig", json_mode: bool) -> None:
+    """把响应里的 usage 交给记账钩子。任何异常吞掉（旁路不许影响主流程）。"""
+    sink = _USAGE_SINK
+    if sink is None:
+        return
+    try:
+        usage = resp.get("usage") or {}
+        if not isinstance(usage, dict) or not usage:
+            return  # 对面没回 usage（老接口/中转站常见）→ 不记，绝不瞎估
+        prompt = int(usage.get("prompt_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        total = int(usage.get("total_tokens") or (prompt + completion))
+        pin, pout = config.token_price(llm.model)
+        cost = (prompt * pin + completion * pout) / 1_000_000
+        sink(
+            {
+                "day": date.today().isoformat(),
+                "scene": _SCENE.get(),
+                "model": llm.model,
+                "json_mode": json_mode,
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": total,
+                "cost": round(cost, 6),
+            }
+        )
+    except Exception:  # noqa: BLE001 —— 旁路，任何失败都不能外泄
+        pass
 
 # ---------------------------------------------------------------- 异常
 
@@ -35,6 +100,7 @@ class Materials:
 
     profile: str = ""
     docs: str = ""
+    docs_note: str = ""  # 这次送的是"全文"还是"摘要"的说明，只对话场景填
     notes: str = ""
     history: str = ""
     truncated: bool = False  # 是否因超限截断过
@@ -139,6 +205,20 @@ def collect_materials(
     # 历史计划：只取目标日期及以前的（不含之后），按日期倒序，超限从最旧的一天开始丢。
     # 用 <= 而不是 <：目标日期就是今天时，取值和改动前完全一致（原来的 list_plan_dates()[:7]）；
     # 绝不能取"之后"的——那是自己排给自己的未来，当历史喂给模型纯属噪声。
+    trim_history(mat)
+    if mat.truncated:
+        mat.warnings.append("素材过多，已截断历史计划")
+    return mat
+
+
+def trim_history(mat: Materials) -> None:
+    """按当前的 mat.docs 裁"最近 N 天计划"：超 MAX_INPUT_CHARS 就从最旧的一天开始丢。
+
+    为什么单独拎出来：以前这段是写在 collect_materials 里的，用的是全量文档长度——
+    6 份文档 3.2 万字符已经超过 MAX_INPUT_CHARS(3 万)，导致**历史计划天天被裁成空**，
+    模型的长期记忆等于白给。对话场景把文档换成摘要后（见 build_chat_docs），
+    预算空出来一大截，得按新的文档长度重算一次，历史才留得住。
+    """
     days = [d for d in mdio.list_plan_dates() if d <= mat.target_day][: config.HISTORY_DAYS]
     histories = [mdio.read_plan(d) or "" for d in days]
     while histories and _total_len(mat, histories) > config.MAX_INPUT_CHARS:
@@ -146,10 +226,36 @@ def collect_materials(
         mat.truncated = True
     mat.history = "\n\n".join(histories) or "（还没有历史计划）"
 
-    if _total_len(mat, histories) > config.MAX_INPUT_CHARS:
-        mat.truncated = True
-        mat.warnings.append("素材过多，已截断历史计划；规划文档仍为全量")
-    return mat
+
+def build_chat_docs(
+    question: str, plan_dir: Path, directions: dict[str, str] | None = None
+) -> tuple[str, str]:
+    """对话场景按问题挑文档：点到的给全文，没点到的只给一行摘要。
+
+    输入：本轮问题、规划文档目录、文件名 → 方向 映射（没有就按文件名猜）。
+    输出：(要送进提示词的文档正文, 一句话说明这次给了全文还是摘要)。
+
+    为什么挑而不是全量送：素材全量送时每问一句要发 4 万字符（6 份文档 3.2 万 +
+    全局设置 0.6 万），聊 3 句就顶一次完整生成。而提问的指向性很强——
+    "为什么没排逆向"里带方向词、"爬虫学习路线里那条"里带文件名，点到谁给谁就够；
+    都没点到才退回各文档的进度摘要（配合【今天的计划】+ 硬约束，够回答"占比"类问题）。
+    """
+    directions = directions or {}
+    guessed = mdio.guess_direction(question)
+    picked = []
+    for path in mdio.scan_docs(plan_dir):
+        direction = directions.get(path.name) or mdio.guess_direction(path.name)
+        # 命中两条路：问题里的方向词对上这份文档的方向，或者问题里直接提了文件名
+        if (guessed != config.DEFAULT_DIRECTION and direction == guessed) or path.stem in question:
+            picked.append(path)
+
+    if not picked:
+        return mdio.doc_digest(plan_dir, directions), "（问题点到了：无。以下是各文档的进度摘要，不是全文）"
+
+    body = "\n\n".join(
+        f"### 文件：{p.name}\n\n{p.read_text(encoding='utf-8')}" for p in picked
+    )
+    return body, f"（问题点到了：{'、'.join(p.name for p in picked)}。以下只送这几份的全文）"
 
 
 def _total_len(mat: Materials, histories: list[str]) -> int:
@@ -166,6 +272,31 @@ def _total_len(mat: Materials, histories: list[str]) -> int:
 # ---------------------------------------------------------------- 调大模型
 
 
+def _llm_payload(model: str, messages: list[dict], json_mode: bool) -> dict:
+    """组装 chat/completions 请求体（单独成函数，__main__ 里直接测）。
+
+    v1.20：思考型模型（deepseek-v4 系）的思考与正文共享 max_tokens，
+    4095 全被思考吃掉 → content 为空 → JSON 解析必败（实测 reasoning_tokens=4095）。
+    命中 config.LLM_THINKING_OFF 的模型带 thinking=disabled；
+    命中 config.LLM_MAX_TOKENS_BY_MODEL 的把预算提到 8192 兜底。
+    """
+    payload: dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.3,  # 规划类任务要稳定，不要发散
+        "max_tokens": config.LLM_MAX_TOKENS,  # 显式给足输出上限，否则长回答会被 GLM 默认值腰斩
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    if any(s in model for s in config.LLM_THINKING_OFF):
+        payload["thinking"] = {"type": "disabled"}
+    for key, cap in config.LLM_MAX_TOKENS_BY_MODEL.items():
+        if key in model:
+            payload["max_tokens"] = cap
+            break
+    return payload
+
+
 def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None = None) -> str:
     """调用大模型（OpenAI 兼容协议），返回正文文本。
 
@@ -180,13 +311,7 @@ def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None
             "或在 .env 里配置 GLM_API_KEY"
         )
 
-    payload: dict = {
-        "model": llm.model,
-        "messages": messages,
-        "temperature": 0.3,  # 规划类任务要稳定，不要发散
-    }
-    if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+    payload = _llm_payload(llm.model, messages, json_mode)
 
     try:
         resp = httpx.post(
@@ -204,7 +329,45 @@ def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None
     except httpx.HTTPError as e:
         raise AgentError(f"大模型调用失败：{e}")
 
-    return resp.json()["choices"][0]["message"]["content"]
+    data = resp.json()
+    _emit_usage(data, llm, json_mode)  # 旁路记账：对面回 usage 才记，记不上不影响正文
+    return data["choices"][0]["message"]["content"]
+
+
+def list_models(llm: LLMConfig) -> list[str]:
+    """问服务商有哪些可用模型（OpenAI 兼容的 GET {base_url}/models）。
+
+    输入：一套模型配置（地址 + Key）。
+    输出：模型 id 列表；带 status 字段的（火山方舟有）顺手剔掉已下线的。
+    失败时：统一抛 AgentError。
+    """
+    if not llm.api_key:
+        raise AgentError("未配置 API Key：请点页面右上角【模型】填一下")
+
+    try:
+        resp = httpx.get(
+            f"{llm.base_url.rstrip('/')}/models",
+            headers={"Authorization": f"Bearer {llm.api_key}"},
+            timeout=config.LLM_TIMEOUT,
+        )
+        resp.raise_for_status()
+    except httpx.TimeoutException:
+        raise AgentError("拉取模型列表失败：超时")
+    except httpx.HTTPStatusError as e:
+        raise AgentError(f"拉取模型列表失败：HTTP {e.response.status_code} {e.response.text[:200]}")
+    except httpx.HTTPError as e:
+        raise AgentError(f"拉取模型列表失败：{e}")
+
+    models: list[str] = []
+    for item in resp.json().get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        mid = item.get("id")
+        # 火山方舟会给 status（Shutdown / Retiring 表示快下线了），别的家没这个字段
+        if not mid or item.get("status") in ("Shutdown", "Retiring"):
+            continue
+        models.append(str(mid))
+    return models
 
 
 RE_JSON_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
@@ -268,15 +431,21 @@ def call_llm_json(messages: list[dict], llm: LLMConfig) -> dict:
         data = parse_json_reply(last)
         if data is not None:
             return data
-    raise AgentError(f"大模型返回的不是合法 JSON：{last[:200]}")
+    raise AgentError(f"大模型返回的不是合法 JSON：{last[:200] or '（模型回了空内容）'}")
 
 
 # ---------------------------------------------------------------- 提示词
 
-# 需求 7.4 的 11 条硬约束，逐条列进提示词
-HARD_CONSTRAINTS = """1. 主线每天必须出现，且主线（爬虫+逆向）时长 ≥ 总时长的 50%
+# 需求 7.4 的 11 条硬约束，逐条列进提示词。
+# 清单类文字（方向、周配额）从 config 拼——理由同下面的 DIRECTION_HINT：
+# 方向与配额只在 config.py 维护一份，改了配置提示词跟着变，不会两处漂掉。
+_MAIN_PHRASE = "+".join(config.MAIN_DIRECTIONS)  # 爬虫+逆向
+_QUOTA_LINE = "、".join(f"{k} {v / 60:g}h" for k, v in config.WEEKLY_QUOTA.items())
+_QUOTA_TOTAL_H = sum(config.WEEKLY_QUOTA.values()) / 60
+
+HARD_CONSTRAINTS = f"""1. 主线每天必须出现，且主线（{_MAIN_PHRASE}）时长 ≥ 总时长的 50%
 2. 主线优先排，后路填充剩余时间
-3. 按周配额分配时间：爬虫 6h、逆向 5h、AI Agent 2.5h、网安渗透 2.5h、复习 2h（合计 18h/周）。当天时长不足时按比例压缩，但主线占比不得低于 50%；时间多出来优先给主线
+3. 按周配额分配时间：{_QUOTA_LINE}（合计 {_QUOTA_TOTAL_H:g}h/周）。当天时长不足时按比例压缩，但主线占比不得低于 50%；时间多出来优先给主线
 4. 主线内部：爬虫是主干，逆向是纵深——爬虫遇到 JS 加密/风控就往逆向钻，钻完回来继续爬
 5. 主线按知识点连续推进——接着最近 7 天在做/没做完的继续，不要每天换新主题
 6. 已完成的任务不要重复安排（文档里 - [x] 的跳过）
@@ -313,17 +482,32 @@ FORMAT_RULES = """- 只挑文档里**带（Nmin）标注**且**未完成**（`- 
 
 STEP1_SYSTEM = "你是学习进度分析员。只依据给定材料分析，不编造文档里没有的任务。"
 
-STEP1_TASK = """请输出一份「进度快照」，纯文本（不要 JSON），按下面结构写，尽量简短：
+# 进度快照的分节：清单来自 config.ALL_DIRECTIONS（主线在前），说明来自 config.DIRECTION_NOTES。
+# 第一个方向（主线之首）给详细模板，其余方向写「同上」（config 里有注就带上注）。
+_STEP1_SECTIONS = "\n".join(
+    f"【{d}】"
+    + (
+        "现在在第几阶段/哪一条（给出 文件名:行号）；最近在做什么；下一步该做什么（给出 文件名:行号）"
+        if i == 0
+        else (f"同上（{config.DIRECTION_NOTES[d]}）" if d in config.DIRECTION_NOTES else "同上")
+    )
+    for i, d in enumerate(config.ALL_DIRECTIONS)
+)
 
-【爬虫】现在在第几阶段/哪一条（给出 文件名:行号）；最近在做什么；下一步该做什么（给出 文件名:行号）
-【逆向】同上
-【AI Agent】同上（若文档里还没有进度就写"未开始"）
-【网安渗透】同上
+STEP1_TASK = f"""请输出一份「进度快照」，纯文本（不要 JSON），按下面结构写，尽量简短：
+
+{_STEP1_SECTIONS}
 【最近 7 天没做完的】列出标题 + 出处，标注哪些该顺延
 【该复习的】从最近 7 天已完成任务里挑 1~2 项隔了几天没碰的（标题 + 一句话理由）"""
 
+# 后路方向拼成「网安渗透、AI Agent、数据开发（主线下游，优先）」——短注在 config 里维护
+_SIDE_PHRASE = "、".join(
+    f"{d}（{config.SIDE_DIRECTION_NOTES[d]}）" if d in config.SIDE_DIRECTION_NOTES else d
+    for d in config.SIDE_DIRECTIONS
+)
+
 STEP2_SYSTEM = (
-    "你是学习调度员，负责给一个主线是爬虫+逆向、后路是网安渗透和 AI Agent 的学习者排今天的学习任务。"
+    f"你是学习调度员，负责给一个主线是{'+'.join(config.MAIN_DIRECTIONS)}、后路是{_SIDE_PHRASE}的学习者排今天的学习任务。"
     "你必须严格遵守规则，只能从给定文档里已有且未完成的条目中挑选。"
 )
 
@@ -402,7 +586,11 @@ def _hours_text(hours: float) -> str:
 
 def analyze_progress(mat: Materials, hours: float, llm: LLMConfig) -> str:
     """第 1 步：进度分析。失败由调用方退级处理（记 degraded）。"""
-    return call_llm(build_prompt(1, mat, hours), json_mode=False, llm=llm).strip()
+    out = call_llm(build_prompt(1, mat, hours), json_mode=False, llm=llm).strip()
+    if not out:
+        # v1.20：空正文不再静默通过——思考型模型被截断时会回空，快照空了第 2 步只能瞎排
+        raise AgentError("模型返回了空内容（没吐出进度分析正文）")
+    return out
 
 
 def _to_candidates(data: dict) -> list[Candidate]:
@@ -835,6 +1023,12 @@ def build_plan_tasks(
     )
 
     for c in order:
+        # src 行号改用 validate 按任务名找回的真行号（doc_line）——模型给的行号是猜的
+        #（提示词里的文档不带行号），实测会猜到空行上（v4.20：猜 :36、真身 :76）
+        if c.doc_line:
+            parsed = mdio.parse_src(c.src)
+            if parsed:
+                c.src = f"{parsed[0]}:{c.doc_line}"
         slots = config.MAX_TASKS_PER_DAY - len(tasks)
         if slots <= 0:
             break
@@ -876,6 +1070,19 @@ def generate_plan(
     输出：PlanResult（任务列表 + 警告 + 截断/降级标记）。
     失败时：抛 AgentError（大模型不可用 / JSON 不合规），由 job 置 error。
     """
+    with scene("生成"):  # 给账本打标签：这三次调用都算"一键生成"
+        return _generate_plan_body(plan_dir, mat, available_hours, directions, llm, on_step)
+
+
+def _generate_plan_body(
+    plan_dir: Path,
+    mat: Materials,
+    available_hours: float,
+    directions: dict[str, str],
+    llm: LLMConfig,
+    on_step: Callable[[int, str], None] | None = None,
+) -> PlanResult:
+    """generate_plan 的真身（原样搬过来）。scene 包装拆到外层，这里逻辑不动。"""
     result = PlanResult(truncated=mat.truncated, warnings=list(mat.warnings))
     notify = on_step or (lambda _step, _msg: None)
 
@@ -926,7 +1133,7 @@ def generate_plan(
 # 方向清单注入提示词——避免提示词里的方向枚举和 config 里的代码各写一份
 DIRECTION_HINT = "、".join(config.ALL_DIRECTIONS + [config.DEFAULT_DIRECTION])
 
-CHAT_SYSTEM = f"""你是这位学习者的助手。你能看到他的全局设置、全部规划文档与进度、今天的计划、最近 7 天的记录、他的想法（带编号）和你们的历史对话。
+CHAT_SYSTEM = f"""你是这位学习者的助手。你能看到他的全局设置、规划文档与进度（**可能是全文、也可能是摘要，材料里会标明**）、今天的计划、最近 7 天的记录、他的想法（带编号）和你们的历史对话。
 
 【你能做的事】
 1. 回答问题：编程概念、报错排查思路、学习方法、工具用法，以及"为什么今天这么排"
@@ -942,6 +1149,7 @@ CHAT_SYSTEM = f"""你是这位学习者的助手。你能看到他的全局设�
 - 不能看图（你收到的只有文字）
 - 不能运行代码、不能替他执行命令、不能碰这台电脑上的其他文件
 - 不能改规划文档的正文，也不能凭空造出文档里没有的任务
+- **规划文档不一定给全**：材料里【我的规划文档与进度】后面会写明这次是"全文"还是"摘要"。**只给了摘要时，不要对没看到的具体任务名、行号下结论**——需要细节就直说"把 XX 那份文档的全文发我"，下一轮就会带上
 - 超长成品（整份报告、整套代码）不适合在这里产出
 
 【规矩】
@@ -951,7 +1159,8 @@ CHAT_SYSTEM = f"""你是这位学习者的助手。你能看到他的全局设�
 4. reply 里只描述"要做什么"，不要写"已经做好了"——执行结果由界面显示给用户。
 5. 动作参数必须来自材料：note 的 id 只能取【我的想法】里显示的编号；plan 动作的 title 必须是【今天的计划】里真实存在的标题；方向只能填 {DIRECTION_HINT}。对不上就别写动作，在 reply 里说明。
 6. **要 plan.add 之前先扫一遍【今天的计划】**：已经有一条同样标题（哪怕字面略有出入）的任务，就**不要重复加**——要么告诉他"已经有了"，要么用 plan.toggle 去处理那一条。
-7. **只有他明确让你动手时才写动作**。他只是在提问、要资料、问"最新版本"——actions 必须给空数组 []，不要顺手往计划里加任务、不要主动替他记笔记。"""
+7. **只有他明确让你动手时才写动作**。他只是在提问、要资料、问"最新版本"——actions 必须给空数组 []，不要顺手往计划里加任务、不要主动替他记笔记。
+8. **这是连续对话，不是每次从零开始**。【历史对话】里你们已经聊过的要接着用；尤其如果你上一轮话说了一半（比如"以下是……："这种没讲完的），这一轮就接着把它说完，别重新开始、别重复自我介绍、别把已经答过的又答一遍。"""
 
 CHAT_TASK = f"""请回答他的问题，然后输出 JSON（不要多余文字）：
 
@@ -981,11 +1190,7 @@ CHAT_TASK = f"""请回答他的问题，然后输出 JSON（不要多余文字�
 - 对不上就别写这条动作，在 reply 里说清楚为什么
 - reply 里**不要**出现 JSON、不要出现字段名，就是正常说话
 - request 要具体到"排什么/不排什么/时长怎么调"，否则重排时没法执行
-- request 如果要求违背硬约束（比如主线占比低于 50%），你要在 reply 里说明这一点，别硬写
-
-下面是他的材料：
-
-"""
+- request 如果要求违背硬约束（比如主线占比低于 50%），你要在 reply 里说明这一点，别硬写"""
 
 
 def build_chat_prompt(
@@ -996,22 +1201,38 @@ def build_chat_prompt(
 ) -> list[dict]:
     """拼对话提示词。
 
-    输入：素材（全量）、今日计划原文、历史对话（旧→新，[{role, content}]）、本轮问题。
+    输入：素材（见下）、今日计划原文、历史对话（旧→新，[{role, content}]）、本轮问题。
     输出：OpenAI 兼容的 messages。
-    上下文全量送——他问"为什么今天没排逆向"需要看到所有文档，看不到就答不准。
+
+    两个省 token 的设计：
+    ① 文档按问题挑（见 build_chat_docs）：mat.docs 可能只是摘要，mat.docs_note 说明是哪种。
+    ② **稳定内容排前面、易变的排后面**：system 里的顺序固定成
+       「硬约束 → 全局设置 → 规划文档 → 想法 → 今天的计划 → 最近 7 天 → 附加要求」，
+       这样服务商的前缀缓存能命中前面这一大块（硬约束和全局设置、文档天天不变）。
+       以前把【硬约束】排在倒数第二，它会因为前面几张"天天变"的牌失效——白放着不缓存。
     """
     parts = [
+        f"【硬约束】\n{HARD_CONSTRAINTS}",
         f"【全局设置】（优先级最高，与其他素材冲突时以它为准）\n{mat.profile or '（未提供）'}",
-        f"【我的规划文档与进度】\n{mat.docs or '（规划文档目录为空，请先设置目录）'}",
+        f"【我的规划文档与进度】{mat.docs_note}\n{mat.docs or '（规划文档目录为空，请先设置目录）'}",
         f"【我的想法】\n{mat.notes}",
         f"【今天的计划】\n{plan_text or '（今天还没有计划，他可能在问"要不要生成"或"该怎么排"）'}",
         f"【最近 7 天计划】\n{mat.history}",
-        f"【硬约束】\n{HARD_CONSTRAINTS}",
     ]
     if mat.extra_request:
         parts.append(f"{REQ_HEADER}\n{mat.extra_request}")
 
-    messages = [{"role": "system", "content": CHAT_SYSTEM}]
+    # 材料并进 system 当"背景"，不再塞在最后那条 user 里——否则几万字规划文档会把
+    # 本轮那句问题冲淡，模型每轮都像面对新材料、重新组织回答，对话就"没记忆"了。
+    # 让 history 紧邻本轮问题，才是自然的多轮对话流：system(角色+材料) → 历史 → 本轮问题。
+    messages = [
+        {
+            "role": "system",
+            "content": CHAT_SYSTEM
+            + "\n\n---\n\n【他的材料（背景，按需查阅，不必每句都回应）】\n"
+            + SEP.join(parts),
+        }
+    ]
 
     # 历史对话按原样回放，只取最近若干轮，避免越聊越长
     for msg in history[-config.CHAT_HISTORY_TURNS * 2 :]:
@@ -1019,7 +1240,7 @@ def build_chat_prompt(
         messages.append({"role": role, "content": str(msg.get("content") or "")})
 
     messages.append(
-        {"role": "user", "content": CHAT_TASK + SEP.join(parts) + f"\n\n---\n\n【他的问题】\n{question}"}
+        {"role": "user", "content": CHAT_TASK + f"\n\n【他的问题】\n{question}"}
     )
     return messages
 
@@ -1036,6 +1257,12 @@ def chat_reply(messages: list[dict], llm: LLMConfig) -> tuple[str, str, list[dic
     失败时：JSON 走不通就退成纯文本回复，request 留空、不带动作——**不抛错**，
     对话窗口不能因为模型不听话就崩掉。
     """
+    with scene("对话"):
+        return _chat_reply_body(messages, llm)
+
+
+def _chat_reply_body(messages: list[dict], llm: LLMConfig) -> tuple[str, str, list[dict]]:
+    """chat_reply 的真身（原样搬过来）。scene 包装拆到外层，这里逻辑不动。"""
     text = ""
     data: dict | None = None
     try:
@@ -1105,7 +1332,9 @@ BREAKDOWN_SYSTEM = """你是这位学习者的实操教练。他会给你一条�
 3. 不要发明新的学习主题——只拆解这一条任务本身
 4. 步骤之间要有先后顺序；拿不准的地方写成"先确认…"
 5. 每条 8~25 个字，短句，不要换行
-6. 只输出 JSON：{"steps": ["第一步", "第二步", "第三步"]}
+6. **他已经掌握的东西不要再拆成步骤**：能力画像里写明的技能（语言、框架、
+   工程能力等）当作"已经会了"，直接从"他还没做过的事"起手，别排"装环境""学语法"这类
+7. 只输出 JSON：{"steps": ["第一步", "第二步", "第三步"]}
 """
 
 # 模型很爱自作主张加"1. "「- 」这种前缀，写进 md 会变成 `- 1. xxx`，很难看。
@@ -1140,15 +1369,39 @@ def _clean_steps(raw: object) -> list[str]:
 
 
 def breakdown_task(
-    title: str, direction: str, minutes: int, context: str, llm: LLMConfig
+    title: str,
+    direction: str,
+    minutes: int,
+    context: str,
+    llm: LLMConfig,
+    profile: str = "",
 ) -> list[str]:
     """把一条任务拆成几条能直接动手的小步骤。
 
-    输入：任务标题、方向、计划时长、它在规划文档里的上下文（取不到给空串）、模型配置。
+    输入：任务标题、方向、计划时长、它在规划文档里的上下文（取不到给空串）、
+          模型配置、学习者的能力画像（profile.md 全文，取不到给空串）。
     输出：3~5 条步骤文字（已清洗）。
     失败时：抛 AgentError——模型交不出可用步骤就明说，别写一堆空话糊在页面上。
+
+    为什么带能力画像：不带的话模型不知道他"已经会什么"，会拆出「装 Python 环境」
+    「复习变量作用域」这类他早就滚瓜烂熟的步骤，等于浪费一次模型调用。
     """
+    with scene("拆解"):
+        return _breakdown_task_body(title, direction, minutes, context, llm, profile)
+
+
+def _breakdown_task_body(
+    title: str,
+    direction: str,
+    minutes: int,
+    context: str,
+    llm: LLMConfig,
+    profile: str = "",
+) -> list[str]:
+    """breakdown_task 的真身（原样搬过来）。scene 包装拆到外层，这里逻辑不动。"""
     lines = [f"任务：{title}", f"方向：{direction}", f"计划时长：{minutes} 分钟"]
+    if profile:
+        lines.append(f"【这位学习者的能力画像】（写明的技能都算已掌握，别再拆成步骤）：\n{profile}")
     if context:
         lines.append(f"它在规划文档里的原文（带行号，供你判断上下文，别复述）：\n{context}")
     messages = [
@@ -1324,12 +1577,16 @@ if __name__ == "__main__":
         [{"role": "user", "content": "上一轮问题"}, {"role": "assistant", "content": "上一轮回答"}],
         "为什么没排逆向？",
     )
-    assert msgs[0]["role"] == "system" and msgs[0]["content"] == CHAT_SYSTEM
-    # 历史对话要原样回放，本轮问题在最后一条
+    assert msgs[0]["role"] == "system" and msgs[0]["content"].startswith(CHAT_SYSTEM)
+    # 材料（今日计划 / 硬约束 / 附加要求）现在进 system 当背景，不再挤在最后那条 user 里
+    sys_body = msgs[0]["content"]
+    for expect in ("一条任务", HARD_CONSTRAINTS[:20], "今天只排爬虫"):
+        assert expect in sys_body, f"system 背景材料缺：{expect}"
+    # 历史对话紧跟 system，本轮问题单独成最后一条 user
     assert msgs[1]["content"] == "上一轮问题" and msgs[2]["content"] == "上一轮回答"
     body = msgs[-1]["content"]
-    for expect in ("为什么没排逆向？", "一条任务", HARD_CONSTRAINTS[:20], "今天只排爬虫"):
-        assert expect in body, f"对话提示词缺：{expect}"
+    assert "为什么没排逆向？" in body and CHAT_TASK[:20] in body, body
+    assert "一条任务" not in body, "材料不该再塞进最后那条 user（否则又会冲淡本轮问题）"
     print("[ok] build_chat_prompt 拼装完整")
 
     # chat_reply 不依赖网络——这里只验证它认字段别名
@@ -1374,6 +1631,32 @@ if __name__ == "__main__":
     assert parse_json_reply('```json\n{"reply": "x"}\n```')["reply"] == "x"
     assert parse_json_reply("这不是 JSON") is None
     print("[ok] parse_json_reply 脏输出兜底")
+
+    # _llm_payload：思考型模型关思考 + 提预算；glm 一个字节都不多带（v1.20）
+    p = _llm_payload("deepseek-v4-1-flash-260910", [{"role": "user", "content": "x"}], True)
+    assert p["thinking"] == {"type": "disabled"} and p["max_tokens"] == 8192, p
+    assert p["response_format"] == {"type": "json_object"}, p
+    p = _llm_payload("deepseek-flash", [{"role": "user", "content": "x"}], True)
+    assert p["thinking"] == {"type": "disabled"} and p["max_tokens"] == 8192, p
+    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], False)
+    assert "thinking" not in p and "response_format" not in p, p
+    assert p["max_tokens"] == config.LLM_MAX_TOKENS, p
+    print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响")
+
+    # build_plan_tasks：落盘 src 用 validate 找回的真行号 doc_line，不是模型猜的（v4.20）
+    c = Candidate(
+        title="W1D2 · 日志与异常分类", direction="爬虫", minutes=60, task_type="新学",
+        reason=None, src="爬虫学习路线.md:36", repeat=1,
+    )
+    c.doc_line = 76
+    pt = build_plan_tasks([c], 2.0)[0]
+    assert pt.src == "爬虫学习路线.md:76", pt.src
+    c2 = Candidate(
+        title="复习：x", direction="逆向", minutes=15, task_type="复习",
+        reason=None, src=None, repeat=1,
+    )
+    assert build_plan_tasks([c2], 2.0)[0].src is None, "复习任务 src 应保持 null"
+    print("[ok] build_plan_tasks src 用找回的真行号，复习 null 不受影响")
 
     # 想法带编号：对话场景模型要能看到 id
     mat_ids = collect_materials(config.DEFAULT_PLAN_DIR, ["第一条", "第二条"], [7, 9])

@@ -54,6 +54,33 @@ LLM_PRESETS = {
 }
 DEFAULT_LLM_PROVIDER = "glm"  # 一次都没配过时，用哪一家
 
+# ---- 对话抽屉顶部那个下拉列出的「常用模型」（一键切，不用翻上百个原始模型名）
+# 每项 = 友好显示名 + 落到哪一家(provider) + 用哪个模型名；选一下 = 连服务商带模型一起切。
+# 当前的实际接法：DS 和豆包都走火山方舟、**共用同一个 Key**（Key 存在 custom 这一档里），
+# 所以它俩的 provider 都写 custom；GLM 走智谱官方。
+# 注意：这里只管"快速切到常用三家"，地址 / Key 仍在【模型】弹窗里维护；
+# 若哪天把 custom 的地址改去了别的中转站，DS / 豆包这两项会跟着变，届时改这里即可。
+LLM_CHOICES = [
+    {
+        "key": "deepseek",
+        "label": "DeepSeek-V4.1-Flash",
+        "provider": "custom",
+        "model": "deepseek-v4-1-flash-260910",
+    },
+    {
+        "key": "doubao",
+        "label": "豆包 Seed-2.1-lite",
+        "provider": "custom",
+        "model": "doubao-seed-2-1-lite-260915",
+    },
+    {
+        "key": "glm",
+        "label": "智谱 GLM-4-Flash",
+        "provider": "glm",
+        "model": "glm-4-flash",
+    },
+]
+
 
 def env_api_key(provider: str) -> str:
     """某个供应商在环境变量里的 Key（页面上没填过时的回退）。
@@ -63,6 +90,79 @@ def env_api_key(provider: str) -> str:
     """
     name = LLM_PRESETS.get(provider, {}).get("env_key") or ""
     return (os.getenv(name) or "").strip() if name else ""
+
+
+# ---------------------------------------------------------------- 额度查询（需求 F48）
+
+# 查"当前模型的账户还剩多少钱"——换模型 / 换 Key 前先看一眼，别跑到一半才发现欠费。
+# 三家的来路不一样：DeepSeek 有官方接口；智谱开放平台没有余额接口，只能走控制台
+# 报表接口（野路子，对面改版就失效，失效就如实报错、绝不猜数字）；中转站没有统一
+# 标准，试 OpenAI 风格的 /dashboard/billing/*，试不出来就说不支持。
+QUOTA_TIMEOUT_S = 8  # 查余额的超时（控制台接口，慢了不值得为它卡页面）
+QUOTA_LOW_AMOUNT = 10.0  # 余额低于这个数就把顶栏胶囊标黄（单位跟平台走：¥ 或 $）
+# 智谱控制台报表接口（CodexBar #3109 实测可用，2026-08：接受 Authorization: Bearer <开放平台Key>）
+GLM_BALANCE_URL = "https://www.bigmodel.cn/api/biz/account/query-customer-account-report"
+
+# ---- 火山方舟「安心体验」免费推理额度（唯一能拿到 token 余额的路子）
+# 2026-10 实测三件事：① 方舟 API Key 调管控面接口 → 400 InvalidAuthorization（不认）；
+# ② 聊天接口响应头里没有任何额度字段（数据面没得捡）；③ 只能用火山引擎
+# **AccessKey/SecretKey** 走 OpenAPI 签名。所以这里读的是火山引擎密钥，
+# 跟页面【模型】里那个方舟 API Key 是两回事（调模型仍用后者，不受影响）。
+VOLC_ACCESS_KEY = (os.getenv("VOLC_ACCESS_KEY") or "").strip()
+VOLC_SECRET_KEY = (os.getenv("VOLC_SECRET_KEY") or "").strip()
+ARK_OPENAPI_HOST = "open.volcengineapi.com"
+ARK_OPENAPI_SERVICE = "ark"  # 签名 scope 用（Service/Region 由方舟鉴权文档定死）
+ARK_OPENAPI_REGION = "cn-beijing"
+# token 口径的"低额度"线（金额口径是 QUOTA_LOW_AMOUNT）。方舟免费档普遍 50 万起，
+# 剩不到 10% 就提醒——0 必须单独算红，别跟"低"混成一个色。
+QUOTA_LOW_TOKENS = 50_000
+
+# ---- 余额 ⇄ token 换算（顶栏"还剩多少 token"靠它）
+# 平台只报**金额**、不报 token 余额，所以"还剩多少 token"只能按单价折算，是个估算值。
+# 数字是**占位估算**，各家会调价；改价只改这张表（key 是模型名子串，先匹配上的赢）。
+# 口径：元 / 百万 token。免费模型（glm-4-flash）按 0 记，折算出的 token 就是无穷——
+# 那种情况前端只显示"免费档不限量"，不显示一个假的天文数字。
+TOKEN_PRICE_PER_MTOK = {
+    "glm-4-flash": (0.0, 0.0),  # (输入, 输出) 元 / 百万 token，免费档
+    "glm-4": (5.0, 15.0),
+    "glm": (5.0, 15.0),  # 兜底：没匹配到更具体的 glm-* 就按这个算
+    "deepseek": (2.0, 8.0),  # 兜底：deepseek 系按输入 2 / 输出 8 元每百万
+    # 火山方舟豆包 lite：输入 0.8 元/百万 token（控制台"基础模型"档 0.0008 元/千实测），
+    # 输出控制台没列，按同级 lite 估一个（要精确就改这一行）
+    "doubao-seed-2-1-lite": (0.8, 2.0),
+    "doubao-seed": (0.8, 2.0),  # 兜底：其他 doubao-seed-* 系列
+    "": (2.0, 8.0),  # 中转站模型名五花八门，给个保守值
+}
+# 输入输出混在一起折算时用这个权重（生成计划时输出通常只占输入的 1/5 上下）
+TOKEN_MIX_OUTPUT_RATIO = 0.2
+USAGE_KEEP_DAYS = 30  # token 用量明细保留天数，超期自动清（只看趋势，不留一辈子）
+
+
+def token_price(model: str) -> tuple[float, float]:
+    """取某个模型的 (输入价, 输出价)，单位元 / 百万 token。
+
+    命中 TOKEN_PRICE_PER_MTOK 里第一个"模型名包含的 key"；都不命中回退到最后那个
+    兜底项（中转站那种名字五花八门的）。别的地方不要自己写 if model.startswith(...)
+    ——价格口径统一收在这儿，改价只改上面那张表。
+    """
+    name = (model or "").lower()
+    for key, price in TOKEN_PRICE_PER_MTOK.items():
+        if key and key in name:
+            return price
+    return TOKEN_PRICE_PER_MTOK[""]
+
+
+def tokens_affordable(amount: float, model: str) -> int | None:
+    """给定余额（同一币种，单位元）能买多少 token；免费模型返回 None（不限量）。
+
+    折算式：amount / (输入价 + (1+权重) × 输出价) × 100 万 —— 输入输出混着花时
+    拿权重合成一个"平均单价"。返回 None 表示免费/查不到单价，**别显示假数字**。
+    """
+    pin, pout = token_price(model)
+    unit = pin + (1.0 + TOKEN_MIX_OUTPUT_RATIO) * pout
+    if unit <= 0:
+        return None
+    return max(0, int(amount / unit * 1_000_000))
 
 
 # ---------------------------------------------------------------- 路径
@@ -79,11 +179,11 @@ ENV_FILE = BASE_DIR / ".env"
 # ---------------------------------------------------------------- 默认可用时长（需求 F16）
 
 DEFAULT_HOURS_WEEKDAY = 2.0  # 周一 ~ 周五
-DEFAULT_HOURS_WEEKEND = 4.0  # 周六、周日
+DEFAULT_HOURS_WEEKEND = 5.0  # 周六、周日
 
 
 def suggest_hours(d: date | None = None) -> float:
-    """按星期几返回建议可用时长：周一~周五 2h，周六日 4h。
+    """按星期几返回建议可用时长：周一~周五 2h，周六日 5h。
 
     输入：日期（默认今天）。
     输出：小时数（float）。
@@ -96,7 +196,7 @@ def suggest_hours(d: date | None = None) -> float:
 # ---------------------------------------------------------------- 规划规则
 
 MAIN_DIRECTIONS = ["爬虫", "逆向"]  # 主线方向（可扩展）
-SIDE_DIRECTIONS = ["网安渗透", "AI Agent"]  # 后路方向
+SIDE_DIRECTIONS = ["网安渗透", "AI Agent", "数据开发"]  # 后路方向
 ALL_DIRECTIONS = MAIN_DIRECTIONS + SIDE_DIRECTIONS
 
 MAIN_RATIO_MIN = 0.50  # 主线时长占比下限（需求 7.4 第 1 条）
@@ -112,8 +212,9 @@ MAX_STEP_CHARS = 40  # 单条拆解步骤的字数上限，超了截断加省略
 WEEKLY_QUOTA = {
     "爬虫": 360,
     "逆向": 300,
+    "数据开发": 150,
     "AI Agent": 150,
-    "网安渗透": 150,
+    "网安渗透": 120,
     "复习": 120,
 }
 # 第一版关闭：周配额只靠提示词引导，代码只硬校验「单日主线 ≥50%」
@@ -123,10 +224,21 @@ ENABLE_WEEKLY_QUOTA_CHECK = False
 DIRECTION_KEYWORDS = [
     ("爬虫", ("爬虫",)),
     ("逆向", ("逆向",)),
+    ("数据开发", ("数据开发", "数据", "数仓")),
     ("网安渗透", ("网安", "渗透")),
     ("AI Agent", ("AI_Agent", "AI Agent", "Agent")),
 ]
 DEFAULT_DIRECTION = "未分类"
+
+# 方向在提示词里的补充说明（key 必须是上面清单里的方向）。
+# agent.py 拼提示词时读这两张表——加方向只改上面的清单，说明按需补一句；
+# **不要去 agent.py 里手写方向枚举**（v4.20/F46 防的就是"改了 config 忘了改提示词"）
+DIRECTION_NOTES = {
+    "AI Agent": "若文档里还没有进度就写\"未开始\"",
+    "数据开发": "这是主线下游：重点看爬虫采集之后的管道 / SQL / 建模进度，它是后路里优先推的",
+}
+# STEP2（排任务）自我介绍里给后路方向加的短括号注
+SIDE_DIRECTION_NOTES = {"数据开发": "主线下游，优先"}
 
 
 # ---------------------------------------------------------------- 性能与可靠性
@@ -137,6 +249,23 @@ HISTORY_DAYS = 7  # 送进提示词的历史计划天数
 MAX_FUTURE_DAYS = 7  # 最多允许提前几天生成计划（今天是 0，即最远能排到 今天+7 天）
 LLM_TIMEOUT = 60  # 单步大模型超时（秒）
 LLM_RETRY = 1  # JSON 解析失败重试次数
+# ---- 思考型模型（v1.20 实测修复）----
+# 方舟 deepseek-v4.1-flash 是思考型模型：思考与正文**共享 max_tokens**。
+# 4095 被思考吃光时 finish_reason=length、content=""（实测 reasoning_tokens=4095），
+# JSON 解析必败、生成在第 2 步必挂；step1 也会回空但没人校验。对策两招：
+#   ① 命中下面名单的模型带 thinking={"type":"disabled"} 关思考（实测正文直出、又快又稳）
+#   ② max_tokens 提到 8192 兜底（关思考被中转站忽略时仍有余量）
+# glm-4-flash 等非思考模型不命中名单：不带 thinking、仍用 LLM_MAX_TOKENS=4095（智谱上限）
+# doubao-seed 系列同样是思考型（实测 doubao-seed-2-1-lite 关思考后正常返回，reasoning_tokens=0）
+LLM_THINKING_OFF = ("deepseek-v4", "deepseek-flash", "doubao-seed")  # → 请求带 thinking=disabled
+LLM_MAX_TOKENS_BY_MODEL = {  # 模型名子串 → 覆盖 LLM_MAX_TOKENS
+    "deepseek-v4": 8192,
+    "deepseek-flash": 8192,
+    "doubao-seed": 8192,
+}
+# 单次输出上限。不传时 GLM 走"动态计算"的默认值，长回答会被腰斩（对话里"话说一半"就是这么来的）。
+# 4095 = glm-4-flash 官方输出上限，也是内置各模型里最小的那个上限，换 DeepSeek/中转站同样不会超限报 400。
+LLM_MAX_TOKENS = 4095
 JOB_KEEP_SECONDS = 3600  # 内存 job 保留时长，超时清理
 
 

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
@@ -11,13 +11,17 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.11" rel="stylesheet" />
+    <link href="/static/style.css?v=1.17" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
-      <div class="glass-card rise d-flex align-items-center mb-3 px-3 py-2">
+      <div class="glass-card rise d-flex align-items-center flex-wrap topbar mb-3 px-3 py-2">
         <h5 class="brand me-auto">每日学习规划系统</h5>
         <div id="nav"></div>
+        <!-- 顶栏只留真正要动手的两件事：换模型、开讨论。
+             原来这里还挤着一条「剩多少 token · 今日烧了多少」的额度条，
+             它和导航里的「Token 用量」是同一个入口，重复又占地方——已删，
+             要看用量点导航进 /usage 独立页面。 -->
         <button class="btn btn-sm btn-outline-secondary ms-2" id="modelBtn" onclick="openModel()">
           模型
         </button>
@@ -115,7 +119,16 @@
           <div class="chat-title">和 Agent 讨论</div>
           <div class="chat-sub">问它排布理由，也能让它帮你改计划、记笔记、答问题</div>
         </div>
-        <button class="btn btn-sm btn-secondary ms-auto" onclick="toggleChat(false)">收起</button>
+        <!-- 模型下拉：直接在这儿换模型，等于换「全局模型」（三步管线和对话都用同一个）
+             没开抽屉的那一半（左栏【模型】按钮）也是同一个值，切了会一起变 -->
+        <select
+          id="chatModelSel"
+          class="form-select form-select-sm chat-model-sel ms-auto"
+          onchange="switchChatModel(this.value)"
+          aria-label="切换模型"
+          title="切换模型"
+        ></select>
+        <button class="btn btn-sm btn-secondary" onclick="toggleChat(false)">收起</button>
       </div>
       <!-- 会话条：建/切/改名/删对话。会话是全局一份，跟当前在看哪一天无关 -->
       <div class="chat-sessionbar">
@@ -158,11 +171,14 @@
           <div class="modal-body">
             <div class="mb-2">
               <label class="form-label small mb-1">方向</label>
+              <!-- 选项由 init() 用 /api/settings 的方向清单重画（唯一权威是 config.py）；
+                   下面这几条只是设置接口挂掉时的兜底，别在这里加新方向 -->
               <select id="addDir" class="form-select form-select-sm">
                 <option>爬虫</option>
                 <option>逆向</option>
                 <option>网安渗透</option>
                 <option>AI Agent</option>
+                <option>数据开发</option>
                 <option>未分类</option>
               </select>
             </div>
@@ -233,7 +249,9 @@
       </div>
     </div>
 
-    <script src="/static/api.js"></script>
+    <!-- api.js 带 ?v= 和 style.css 同规矩：改了 api.js 就把版本往上加一位，
+         否则浏览器拿缓存里的旧 JS，改了像没改 -->
+    <script src="/static/api.js?v=1.22"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
       renderNav("plan");
@@ -270,6 +288,7 @@
         try {
           const s = await apiGet("/api/settings");
           suggestedHours = s.suggested_hours;
+          fillDirOptions(s);
         } catch (e) {
           /* 拿不到就用默认值，不阻断页面 */
         }
@@ -279,6 +298,18 @@
         day = fmt(new Date());
         await load();
         await loadModel();
+      }
+
+      // ---------------------------------------------------------- 方向下拉
+
+      /* 方向下拉重画：清单来自 /api/settings（唯一权威是 config.py）。
+         接口没返回就保持 HTML 里的兜底选项不动。 */
+      function fillDirOptions(s) {
+        if (!s || !Array.isArray(s.all_directions) || !s.all_directions.length) return;
+        const sel = document.getElementById("addDir");
+        if (!sel) return;
+        const list = s.all_directions.concat(s.default_direction ? [s.default_direction] : []);
+        sel.innerHTML = list.map((d) => `<option>${d}</option>`).join("");
       }
 
       // ---------------------------------------------------------- 换模型
@@ -292,7 +323,14 @@
           return; // 拿不到就保持默认按钮文案，不阻断页面
         }
         const cur = llmOf(llmInfo.active);
-        document.getElementById("modelBtn").textContent = cur ? `模型：${cur.model}` : "模型";
+        // 顶栏按钮优先显示「常用模型」的友好名（比原始 id 好读），对不上才退回原始模型名
+        const hit = (llmInfo.choices || []).find((c) => c.is_active);
+        document.getElementById("modelBtn").textContent = hit
+          ? `模型：${hit.label}`
+          : cur
+          ? `模型：${cur.model}`
+          : "模型";
+        loadChatModels(); // 对话抽屉顶部那个下拉也跟着这家走
       }
 
       function drawModelTabs() {
@@ -365,6 +403,62 @@
           btn.disabled = false;
           btn.textContent = "测试连接";
         }
+      }
+
+      /* 对话抽屉顶部的模型下拉：只列「常用三家」（后端 config.LLM_CHOICES），
+         选一下 = 连服务商带模型一起切——方舟那上百个原始模型名不再往这儿堆。
+         当前用的不在常用三家时（比如在【模型】弹窗里手填过别的），补一条"当前"项兜底。 */
+      function loadChatModels() {
+        const sel = document.getElementById("chatModelSel");
+        if (!sel || !llmInfo) return;
+        const choices = llmInfo.choices || [];
+        const opts = choices.map((c) => {
+          const mark = c.is_active ? " · 当前" : "";
+          const nokey = c.has_key ? "" : "（未配置 Key）";
+          return `<option value="${esc(c.provider)}::${esc(c.model)}">${esc(
+            c.label + nokey + mark
+          )}</option>`;
+        });
+        if (!choices.some((c) => c.is_active)) {
+          const cur = llmOf(llmInfo.active);
+          if (cur && cur.model) {
+            opts.push(
+              `<option value="${esc(llmInfo.active)}::${esc(cur.model)}">${esc(
+                cur.model
+              )} · 当前</option>`
+            );
+          }
+        }
+        sel.innerHTML = opts.length ? opts.join("") : '<option value="">（没有可选项）</option>';
+        const now = [...sel.options].find((o) => o.textContent.includes("· 当前"));
+        if (now) sel.value = now.value;
+      }
+
+      /* 下拉一改 = 换「全局模型」（三步管线和对话用的是同一个）。
+         value 形如 "custom::doubao-seed-2-1-lite-260915"：前半是服务商、后半是模型名，
+         要一起切（DS 和豆包同属方舟、共用一个 Key，切过去不用重填）。
+         地址和 Key 一律传空 —— 后端约定「留空 = 沿用已保存的值」。 */
+      async function switchChatModel(value) {
+        const sel = document.getElementById("chatModelSel");
+        if (!llmInfo || !value || !sel) return;
+        const [provider, model] = String(value).split("::");
+        if (!provider || !model) return;
+        const cur = llmOf(llmInfo.active);
+        if (provider === llmInfo.active && cur && cur.model === model) return; // 没变，别白跑
+
+        sel.disabled = true;
+        try {
+          llmInfo = await apiPut("/api/llm", { provider, base_url: "", model, api_key: "" });
+        } catch (e) {
+          showError(e);
+          loadChatModels(); // 失败 → 把下拉显示拉回当前真实值
+          return;
+        } finally {
+          sel.disabled = false;
+        }
+        await loadModel(); // 顶栏【模型】按钮的文案也跟着变
+        const hit = (llmInfo.choices || []).find((c) => c.is_active);
+        showNotice("ok", `已切到 ${esc(hit ? hit.label : model)}`);
       }
 
       async function load() {
@@ -486,7 +580,7 @@
         } else if (open && t.steps.length) {
           stepsBlock = `<div class="task-steps">
              <ul class="step-list">
-               ${t.steps.map((s) => `<li>${esc(s)}</li>`).join("")}
+               ${t.steps.map((s, i) => stepHtml(s, i, t.line)).join("")}
              </ul>
              <button class="step-rebreak" data-rebreak="${esc(t.title)}" data-line="${t.line}">
                重新拆解
@@ -509,6 +603,12 @@
               <div class="task-meta">
                 ${t.minutes}min${t.src ? `　${esc(t.src)}` : ""}
               </div>
+              ${
+                t.src
+                  ? ""
+                  : `<div class="task-note"><span class="orphan-tag">手动</span>
+                       无来源，不参与自动回写；重新生成会被覆盖</div>`
+              }
               ${t.reason ? `<div class="task-note">↳ ${esc(t.reason)}</div>` : ""}
               ${note ? `<div class="mt-1">${note}</div>` : ""}
               ${stepsBlock}
@@ -521,8 +621,22 @@
 
       // ---------------------------------------------------------- 任务拆解
 
-      /* 一条任务在展开区里点出来的小步骤。只是"怎么做"的提示，不是任务：
-         不计时长、不参与回写、不进统计，也没法打勾。 */
+      /* 一条任务在展开区里点出来的小步骤。**可以勾**，但依然不是任务：
+         没有 src、不计时长、不进统计、不单独回写。勾选态存在计划文件里
+         （`  - [x] 文字`），刷新后还在。全勾完时后端只回一个"要不要标完成"的建议，
+         由这里的提醒交给用户自己决定。 */
+
+      /* 渲染一条小步骤。data-step 是它在 steps 数组里的下标（0-based），
+         点一下交给 toggleStep 翻转——只动计划文件，不碰规划文档。 */
+      function stepHtml(s, i, line) {
+        const disabled = plan.date_state === "future" ? "disabled" : "";
+        return `<li class="step-item ${s.checked ? "is-done" : ""}">
+            <input class="form-check-input step-check" type="checkbox"
+                   ${s.checked ? "checked" : ""} ${disabled}
+                   data-step="${i}" data-line="${line}" aria-label="完成小步骤" />
+            <span class="step-text">${esc(s.text)}</span>
+          </li>`;
+      }
 
       function findTask(line) {
         for (const key of ["main", "side", "review"]) {
@@ -539,6 +653,11 @@
         const rebreak = e.target.closest("[data-rebreak]");
         if (rebreak) {
           return loadSteps(rebreak.dataset.line, rebreak.dataset.rebreak, true);
+        }
+        // 小步骤的勾选框。click 事件里 checkbox 的 checked 已经是翻转过的新值
+        const step = e.target.closest("[data-step]");
+        if (step) {
+          return toggleStep(step.dataset.line, step.dataset.step);
         }
         const head = e.target.closest("[data-steps]");
         if (!head) return;
@@ -579,6 +698,39 @@
         }
         stepsBusy = null;
         renderTasks();
+      }
+
+      /* 勾一条小步骤。后端不再替我们勾父任务了：全勾完时它回一个 suggest_done 标记，
+         这里弹提醒，让用户自己决定要不要把整条任务标完成（勾了会触发回写）。 */
+      async function toggleStep(line, index) {
+        if (plan && plan.date_state === "future") {
+          showNotice("warn", "未来日期不能勾选");
+          render();
+          return;
+        }
+        try {
+          const res = await apiPatch(`/api/plans/${day}/tasks/${line}/steps/${index}`, {});
+          plan = res.plan;
+          render();
+          if (res.suggest_done) {
+            const t = findTask(line);
+            showNotice(
+              "ok",
+              `「${esc(t ? t.title : "这条任务")}」的小步骤都完成了，要不要把整条任务也标为完成？
+               <button class="btn btn-sm btn-primary ms-2" onclick="doneTask(${line})">标为完成</button>`
+            );
+          }
+        } catch (e) {
+          showError(e);
+          load();
+        }
+      }
+
+      /* 点了提醒里的【标为完成】：走普通勾选那条接口，后端照常回写规划文档，
+         回写结果由 toggle() 里那套提示负责显示。 */
+      function doneTask(line) {
+        document.getElementById("noticeHost").innerHTML = "";
+        toggle(line, true);
       }
 
       // ---------------------------------------------------------- 交互

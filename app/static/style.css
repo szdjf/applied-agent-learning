@@ -78,6 +78,11 @@ body[data-bg="materials"] {
   --bg-image: url("/static/bg/bg-materials.jpg");
 }
 
+/* 用量页没有单独壁纸，复用计划页那张（不新造图，也不留空白背景） */
+body[data-bg="usage"] {
+  --bg-image: url("/static/bg/bg-plan.png");
+}
+
 /* -------------------------------------------------------------- 磨砂玻璃 */
 
 .card,
@@ -156,11 +161,43 @@ body[data-bg="materials"] {
   background: linear-gradient(180deg, var(--c-main), #8b5cf6);
 }
 
-/* 顶栏导航（renderNav 渲染进来） */
+/* 顶栏容器：窄屏时允许换行，items 之间留出行距（否则挤成一行会溢出） */
+.topbar {
+  row-gap: 0.5rem;
+}
+
+/* 顶栏导航（renderNav 渲染进来）：一个分段控件，当前页高亮。
+   比原来三个独立按钮更轻，顶栏不再显得拥挤 */
 #nav {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 2px;
+  padding: 3px;
+  background-color: rgba(255, 255, 255, 0.38);
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+}
+
+#nav .nav-link {
+  padding: 0.28rem 0.9rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+#nav .nav-link:hover {
+  background-color: rgba(255, 255, 255, 0.65);
+  color: var(--ink);
+}
+
+#nav .nav-link.is-active {
+  background: linear-gradient(180deg, #4263eb, #3b5bdb);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(59, 91, 219, 0.35);
 }
 
 /* -------------------------------------------------------------- 日期栏 */
@@ -336,10 +373,29 @@ body[data-bg="materials"] {
 
 .step-list {
   margin: 0;
-  padding-left: 1.1rem;
+  padding-left: 0;
+  list-style: none; /* 换成勾选框，不要圆点 */
   font-size: 0.84rem;
   line-height: 1.75;
   color: var(--ink-soft);
+}
+
+/* 一条可勾的小步骤：勾选框 + 文字 */
+.step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.step-item .step-check {
+  margin-top: 0.32rem !important; /* 压到跟首行文字对齐，默认位置会往上飘 */
+  flex: none;
+}
+
+/* 勾掉的步骤：压暗 + 划掉，一眼看清还剩哪几步 */
+.step-item.is-done .step-text {
+  opacity: 0.55;
+  text-decoration: line-through;
 }
 
 .step-loading {
@@ -389,6 +445,18 @@ body[data-bg="materials"] {
   font-weight: 600;
   color: var(--ink-soft);
   white-space: nowrap;
+}
+
+/* 孤儿任务（无 src，手动添加的）标记：一眼看出它没有来源、不参与自动回写 */
+.orphan-tag {
+  display: inline-block;
+  padding: 0.06rem 0.4rem;
+  margin-right: 0.3rem;
+  border-radius: 6px;
+  background: rgba(146, 64, 14, 0.14);
+  color: #8a4b12;
+  font-size: 0.72rem;
+  font-weight: 600;
 }
 
 /* 复选：加大点击区、加过渡 */
@@ -898,6 +966,16 @@ body.chat-open .chat-dock {
   color: var(--ink-soft);
 }
 
+/* 模型下拉：贴在标题右边（ms-auto 推开），模型 id 一般较长，给个上限免得把标题挤没 */
+.chat-head .chat-model-sel {
+  flex: none;
+  width: auto;
+  max-width: 11rem;
+  font-size: 0.74rem;
+  padding-top: 0.15rem;
+  padding-bottom: 0.15rem;
+}
+
 /* 会话条：下拉选会话 + 新建/改名/删除 */
 .chat-sessionbar {
   display: flex;
@@ -1077,4 +1155,96 @@ body.chat-resizing {
   display: flex;
   gap: 0.4rem;
   padding: 0 0.1rem;
+}
+
+/* ------------------------------------------------------- Token 用量页（/usage） */
+
+.usage-hero {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  align-items: flex-end;
+}
+
+.usage-figure {
+  min-width: 150px;
+}
+
+.usage-figure-label {
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.usage-figure-value {
+  font-family: var(--font-num);
+  font-size: 1.8rem;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-figure-value.is-danger {
+  color: #b02a37;
+}
+
+.usage-figure-value.is-warn {
+  color: #b45309;
+}
+
+.usage-figure-value.is-ok {
+  color: #0f766e;
+}
+
+/* 近 N 天柱状图：纯 div 画的，不引图表库（本项目口径：样式只有一处来源） */
+.usage-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 120px;
+  padding-top: 0.5rem;
+}
+
+.usage-bar-col {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 100%;
+}
+
+.usage-bar {
+  width: 100%;
+  min-height: 2px;
+  background: linear-gradient(180deg, #14b8a6, #0f766e);
+  border-radius: 3px 3px 0 0;
+}
+
+.usage-bar.is-today {
+  background: linear-gradient(180deg, #f59e0b, #b45309);
+}
+
+.usage-bar-label {
+  margin-top: 0.25rem;
+  font-size: 0.65rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.usage-table {
+  width: 100%;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table th {
+  color: var(--ink-soft);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.usage-scroll {
+  max-height: 360px;
+  overflow-y: auto;
 }

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Token 用量 · 每日学习规划系统</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <!-- ?v= 版本号同 plan.html：改了样式就往上加一位，否则浏览器会用缓存的旧 CSS -->
+    <link href="/static/style.css?v=1.17" rel="stylesheet" />
+  </head>
+  <body data-bg="usage">
+    <div class="container py-4">
+      <div class="glass-card rise d-flex align-items-center flex-wrap topbar mb-3 px-3 py-2">
+        <h5 class="brand me-auto">每日学习规划系统</h5>
+        <div id="nav"></div>
+        <button class="btn btn-sm btn-outline-secondary ms-2" onclick="loadUsage()">
+          刷新
+        </button>
+      </div>
+
+      <!-- 三个大数字：还剩多少 / 今天烧了多少 / 今天花多少钱 -->
+      <div class="card rise mb-3" style="--i: 1">
+        <div class="card-body">
+          <div class="usage-hero">
+            <div class="usage-figure">
+              <div class="usage-figure-label">还可用 Token</div>
+              <div class="usage-figure-value" id="figLeft">—</div>
+            </div>
+            <div class="usage-figure">
+              <div class="usage-figure-label">今日消耗 Token</div>
+              <div class="usage-figure-value" id="figToday">—</div>
+            </div>
+            <div class="usage-figure">
+              <div class="usage-figure-label">今日花费</div>
+              <div class="usage-figure-value" id="figCost">—</div>
+            </div>
+            <div class="usage-figure ms-auto text-end">
+              <div class="usage-figure-label" id="figModel">—</div>
+              <button class="btn btn-sm btn-outline-secondary mt-1" onclick="location.href='/'">
+                换模型
+              </button>
+            </div>
+          </div>
+          <div class="form-text mt-2" id="quotaHint"></div>
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <!-- 近 N 天趋势 -->
+        <div class="col-md-7">
+          <div class="card rise h-100" style="--i: 2">
+            <div class="card-header d-flex justify-content-between align-items-center">
+              <span>最近消耗趋势（按天）</span>
+              <div class="btn-group btn-group-sm" role="group">
+                <button class="btn btn-outline-secondary" onclick="setRange(7)">7 天</button>
+                <button class="btn btn-outline-secondary" onclick="setRange(14)">14 天</button>
+                <button class="btn btn-outline-secondary" onclick="setRange(30)">30 天</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="usage-bars" id="bars"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 今日按场景拆 -->
+        <div class="col-md-5">
+          <div class="card rise h-100" style="--i: 3">
+            <div class="card-header">今日按用途拆分</div>
+            <div class="card-body" id="scenes">
+              <p class="text-muted small mb-0">加载中…</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 调用明细 -->
+      <div class="card rise mt-3" style="--i: 4">
+        <div class="card-header">调用明细（最近 50 次，倒序）</div>
+        <div class="card-body usage-scroll">
+          <table class="table table-sm usage-table mb-0" id="detail">
+            <thead>
+              <tr>
+                <th>用途</th>
+                <th class="text-end">输入</th>
+                <th class="text-end">输出</th>
+                <th class="text-end">合计</th>
+                <th class="text-end">花费</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="caption text-end">
+        口径：token 数来自模型响应里的 usage 字段（对面不回就不记）；"还可用"在火山方舟是免费额度接口的真实剩余，其余几家是按当前单价把余额折算的估算值（各家会调价）。
+      </div>
+    </div>
+
+    <script src="/static/api.js?v=1.22"></script>
+    <script>
+      renderNav("usage");
+
+      let daysBack = 14;
+
+      // token 数字大：万 / 亿为单位，最多两位小数；小于一万就原样显示
+      function fmtTok(n) {
+        const v = Number(n) || 0;
+        if (v >= 1e8) return (v / 1e8).toFixed(2) + " 亿";
+        if (v >= 1e4) return (v / 1e4).toFixed(2) + " 万";
+        return v.toLocaleString("zh-CN");
+      }
+
+      const money = (v, cur) => (cur === "USD" ? "$" : "¥") + Number(v || 0).toFixed(4);
+
+      // 本地日历的 YYYY-MM-DD：服务端是按**本地日期**记账的，用 toISOString()（UTC）
+      // 在凌晨 0~8 点会落到前一天，柱子和"今日"高亮就全偏了
+      const ymd = (dt) =>
+        `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+
+      function setRange(n) {
+        daysBack = n;
+        loadUsage();
+      }
+
+      async function loadUsage() {
+        try {
+          render(await apiGet(`/api/llm/usage?days_back=${daysBack}`, { timeoutMs: 20000 }));
+        } catch (e) {
+          showError(e);
+        }
+      }
+      function render(d) {
+        renderHero(d);
+        renderBars(d);
+        renderScenes(d);
+        renderDetail(d);
+      }
+
+      function renderHero(d) {
+        document.getElementById("figModel").textContent = `${d.label} · ${d.model}`;
+
+        const left = document.getElementById("figLeft");
+        const hint = document.getElementById("quotaHint");
+        left.className = "usage-figure-value";
+        if (!d.quota_ok) {
+          left.textContent = "查不到";
+          hint.textContent = d.quota_note || "余额查不到——回首页点【模型】检查地址 / Key。";
+        } else if (d.token_left == null) {
+          left.textContent = "不限量";
+          left.classList.add("is-ok");
+          hint.textContent = `${d.model} 是免费档，不扣 token。余额 ${money(d.amount, d.currency)}。`;
+        } else {
+          left.textContent = fmtTok(d.token_left);
+          if (d.amount == null) {
+            // 方舟这类接口直接报 token 余额：没有"金额"，别渲染成 ¥0.0000
+            left.classList.add(d.token_left <= 0 ? "is-danger" : d.low ? "is-warn" : "is-ok");
+            hint.textContent = d.quota_note || "免费推理额度（接口直查的真实剩余，不是折算值）。";
+          } else {
+            left.classList.add(d.amount <= 0 ? "is-danger" : d.amount < 10 ? "is-warn" : "is-ok");
+            hint.textContent = `按余额 ${money(d.amount, d.currency)} 折算的估算值（各家会调价，见 config.TOKEN_PRICE_PER_MTOK）。`;
+          }
+        }
+
+        const today = document.getElementById("figToday");
+        today.textContent = d.today ? fmtTok(d.today_tokens) : "暂无记录";
+        today.className = "usage-figure-value" + (d.today ? "" : " is-ok");
+
+        const cost = document.getElementById("figCost");
+        cost.textContent = d.today ? money(d.today.cost, d.currency) : "—";
+        cost.className = "usage-figure-value";
+      }
+      function renderBars(d) {
+        const box = document.getElementById("bars");
+        const days = d.days || [];
+        if (!days.length) {
+          box.innerHTML = `<p class="text-muted small mb-0">还没有用量记录——调一次模型就有数据了。</p>`;
+          return;
+        }
+        // 逐日补齐：没记录的日子也画一根 2px 的矮柱，否则柱子会"跳着长"、看不出连续趋势
+        const map = new Map(days.map((x) => [x.day, x.total_tokens]));
+        const max = Math.max(...days.map((x) => x.total_tokens), 1);
+        const today = ymd(new Date());
+        const out = [];
+        for (let i = d.days_back - 1; i >= 0; i--) {
+          const dt = new Date();
+          dt.setDate(dt.getDate() - i);
+          const key = ymd(dt);
+          const v = map.get(key) || 0;
+          const h = v > 0 ? Math.max(3, Math.round((v / max) * 100)) : 2;
+          const cls = key === today ? "usage-bar is-today" : "usage-bar";
+          out.push(
+            `<div class="usage-bar-col" title="${key}：${v.toLocaleString("zh-CN")} token">` +
+              `<div class="${cls}" style="height:${h}%"></div>` +
+              `<div class="usage-bar-label">${key.slice(5)}</div></div>`
+          );
+        }
+        box.innerHTML = out.join("");
+      }
+
+      function renderScenes(d) {
+        const box = document.getElementById("scenes");
+        const rows = d.scenes || [];
+        if (!rows.length) {
+          box.innerHTML = `<p class="text-muted small mb-0">今天还没有调用记录。</p>`;
+          return;
+        }
+        box.innerHTML =
+          `<table class="table table-sm usage-table mb-0"><thead><tr>` +
+          `<th>用途</th><th class="text-end">调用</th><th class="text-end">Token</th><th class="text-end">花费</th>` +
+          `</tr></thead><tbody>` +
+          rows
+            .map(
+              (r) =>
+                `<tr><td>${esc(r.scene)}</td><td class="text-end">${r.calls}</td>` +
+                `<td class="text-end">${fmtTok(r.total_tokens)}</td>` +
+                `<td class="text-end">${money(r.cost, d.currency)}</td></tr>`
+            )
+            .join("") +
+          `</tbody></table>`;
+      }
+
+      function renderDetail(d) {
+        const tb = document.querySelector("#detail tbody");
+        const rows = d.recent || [];
+        if (!rows.length) {
+          tb.innerHTML = `<tr><td colspan="5" class="text-muted small">还没有明细。</td></tr>`;
+          return;
+        }
+        tb.innerHTML = rows
+          .map(
+            (r) =>
+              `<tr><td>${esc(r.scene)}</td>` +
+              `<td class="text-end">${r.prompt_tokens.toLocaleString("zh-CN")}</td>` +
+              `<td class="text-end">${r.completion_tokens.toLocaleString("zh-CN")}</td>` +
+              `<td class="text-end">${r.total_tokens.toLocaleString("zh-CN")}</td>` +
+              `<td class="text-end">${money(r.cost, d.currency)}</td></tr>`
+          )
+          .join("");
+      }
+
+      loadUsage();
+      // 页面开着就每分钟刷一次；切到后台 tab 就停，回来再刷
+      setInterval(() => {
+        if (document.visibilityState === "visible") loadUsage();
+      }, 60000);
+    </script>
+  </body>
+</html>

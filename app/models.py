@@ -10,7 +10,7 @@ chat_messages —— 会话里的消息
 from datetime import datetime
 
 from app.database import Base
-from sqlalchemy import Column, DateTime, Integer, String, Text
+from sqlalchemy import Column, DateTime, Float, Integer, String, Text
 
 
 class Note(Base):
@@ -85,4 +85,30 @@ class ChatMessage(Base):
     role = Column(String(10), nullable=False)  # user / assistant
     content = Column(Text, nullable=False)  # 给用户看的正文
     request = Column(Text, nullable=True)  # 本轮的调整要求，可为空
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class LLMUsage(Base):
+    """一次大模型调用的 token 用量（需求 F49：顶栏"今日消耗"的真源）。
+
+    为什么自己记：平台只报"还剩多少钱"和总额账，既不给"今天用了多少 token"，
+    也不给"还能用多少 token"。usage 是每次 chat/completions 响应里带的 usage 块
+    （OpenAI 兼容协议都有），这是唯一能拿到**本次消耗**的地方。
+
+    day 单独存一列（而不是从 created_at 反推）：跨零点调用时 created_at 落在第二天，
+    但"这次调用是为哪天的计划干的"要看发起时的那天——口径不同统计就会错。
+    统计一律按 day 走，created_at 只用来排明细。
+    """
+
+    __tablename__ = "llm_usage"
+
+    id = Column(Integer, primary_key=True)
+    day = Column(String(10), index=True, nullable=False)  # YYYY-MM-DD
+    provider = Column(String(20), nullable=False, default="")  # glm / deepseek / custom，认不出留空
+    model = Column(String(80), nullable=False)
+    scene = Column(String(20), nullable=False, default="其他")  # 生成计划 / 对话 / 拆解 / 测试
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    cost = Column(Float, default=0.0)  # 按 config.token_price 折算的元数（估算）
     created_at = Column(DateTime, default=datetime.now)

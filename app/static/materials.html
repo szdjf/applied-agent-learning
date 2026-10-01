@@ -9,11 +9,11 @@
       rel="stylesheet"
     />
     <!-- ?v= 版本号同 plan.html：改了样式就往上加一位，否则浏览器会用缓存的旧 CSS -->
-    <link href="/static/style.css?v=1.11" rel="stylesheet" />
+    <link href="/static/style.css?v=1.17" rel="stylesheet" />
   </head>
   <body data-bg="materials">
     <div class="container py-4">
-      <div class="glass-card rise d-flex align-items-center mb-3 px-3 py-2">
+      <div class="glass-card rise d-flex align-items-center flex-wrap topbar mb-3 px-3 py-2">
         <h5 class="brand me-auto">每日学习规划系统</h5>
         <div id="nav"></div>
       </div>
@@ -105,7 +105,9 @@
       </div>
     </div>
 
-    <script src="/static/api.js"></script>
+    <!-- api.js 带 ?v= 和 style.css 同规矩：改了 api.js 就把版本往上加一位，
+         否则浏览器拿缓存里的旧 JS，改了像没改 -->
+    <script src="/static/api.js?v=1.22"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
       renderNav("materials");
@@ -124,6 +126,10 @@
           document.getElementById("dirHint").textContent = d.plan_dir_exists
             ? ""
             : "该目录不存在，请填写正确路径后保存";
+          // 方向清单也从这里拿（唯一权威是 config.py），文档列表的下拉用它
+          if (Array.isArray(d.all_directions) && d.all_directions.length) {
+            dirList = d.all_directions.concat(d.default_direction ? [d.default_direction] : []);
+          }
         } catch (e) {
           showError(e);
         }
@@ -248,8 +254,13 @@
         }
       }
 
+      /* 方向清单来自 /api/settings（唯一权威是 config.py）；
+         设置接口没返回时才用兜底清单。正常别在这里加新方向——改 config.py 就行。 */
+      const DIR_FALLBACK = ["爬虫", "逆向", "网安渗透", "AI Agent", "数据开发", "未分类"];
+      let dirList = null;
+
       function directionOptions(current) {
-        const all = ["爬虫", "逆向", "网安渗透", "AI Agent", "未分类"];
+        const all = dirList || DIR_FALLBACK;
         return all
           .map(
             (d) => `<option value="${d}" ${d === current ? "selected" : ""}>${d}</option>`
@@ -259,7 +270,11 @@
 
       async function setDirection(file, direction) {
         try {
-          await apiPut(`/api/docs/${encodeURIComponent(file)}/direction`, { direction });
+          const res = await apiPut(`/api/docs/${encodeURIComponent(file)}/direction`, {
+            direction,
+          });
+          // 后端顺手把历史计划里的旧方向标签也回填了，有多少条就报多少条
+          if (res && res.message) alert(res.message);
           loadDocs();
         } catch (e) {
           showError(e);
@@ -278,9 +293,10 @@
         }
       }
 
-      loadSettings();
+      // 先等方向清单（/api/settings）到手再画文档列表——下拉选项靠它；
+      // loadSettings 内部自吞错误，最坏情况走兜底清单，不会卡死页面
+      loadSettings().finally(() => loadDocs());
       loadNotes();
-      loadDocs();
     </script>
   </body>
 </html>

@@ -31,6 +31,9 @@ class SettingsOut(BaseModel):
     plan_dir: str
     plan_dir_exists: bool
     suggested_hours: float
+    # 方向清单（主线在前、后路在后）——两张页面的下拉只认这里，config.py 是唯一权威
+    all_directions: list[str]
+    default_direction: str  # 「未分类」这类兜底标签，拼在清单最后
 
 
 # ---------------------------------------------------------------- 模型配置
@@ -49,10 +52,26 @@ class LLMProviderOut(BaseModel):
     has_key: bool
 
 
+class LLMChoiceOut(BaseModel):
+    """对话抽屉下拉里的一个「常用模型」快捷项（config.LLM_CHOICES 的展开）。
+
+    provider + model 是选中后要切到的目标；has_key/ is_active 供前端标注
+    「（未配置 Key）」和「· 当前」。Key 同样不回传。
+    """
+
+    key: str  # 快捷项代号：deepseek / doubao / glm
+    label: str  # 友好显示名
+    provider: str  # 落到哪一家：glm / deepseek / custom
+    model: str
+    has_key: bool
+    is_active: bool  # 当前是不是就用着这一项
+
+
 class LLMOut(BaseModel):
     active: str  # 当前启用的代号
     active_label: str
     providers: list[LLMProviderOut]
+    choices: list[LLMChoiceOut] = []  # 下拉里列的那几个常用模型
 
 
 class LLMIn(BaseModel):
@@ -70,6 +89,89 @@ class LLMIn(BaseModel):
 class LLMTestOut(BaseModel):
     ok: bool = True
     reply: str = ""  # 模型原话，截断后的，给用户看一眼证明真通了
+
+
+class LLMModelsOut(BaseModel):
+    """对话栏模型下拉的候选列表。
+
+    直接问服务商 GET {base_url}/models 拿到的 id（已剔掉明确下线的），
+    current 是当前正在用的那个（即使它不在列表里，前端也要把它选中）。
+    """
+
+    provider: str
+    current: str = ""
+    models: list[str] = []
+
+
+class QuotaOut(BaseModel):
+    """当前模型账户的额度（顶栏额度胶囊的数据源，需求 F48）。
+
+    best-effort：查不到就 ok=False + note 写清楚为什么——额度只是个展示件，
+    对面接口挂了不该让整个请求失败，所以这个接口永远 200。Key 永不回传。
+    """
+
+    ok: bool  # 是否真的拿到了数字
+    provider: str  # 供应商代号（glm / deepseek / custom）
+    label: str  # 中文名，页面直接显示
+    model: str  # 当前模型名
+    checked_at: str  # 查询时刻（服务器本地时间，前端原样展示）
+    amount: float | None = None  # 总可用余额（单位见 currency）
+    currency: str | None = None  # CNY / USD
+    granted: float | None = None  # 赠送余额（DeepSeek 有）
+    topped_up: float | None = None  # 充值余额（DeepSeek 有）
+    spent: float | None = None  # 累计已花（智谱报表有）
+    is_available: bool | None = None  # 平台自己判的"还够不够用"（DeepSeek 有）
+    low: bool = False  # 低于 config.QUOTA_LOW_AMOUNT——服务端算好，前端只管变色
+    note: str | None = None  # 人话说明：失败原因 / 口径差异 / 免费档提示
+    # ---- token 口径（余额是钱，"还剩多少 token"按单价折算，属估算）----
+    tokens_left: int | None = None  # 余额还能买多少 token；None = 免费档不限量
+    price_note: str | None = None  # 折算用的单价口径（页面上标"估算"，别让人当真
+
+
+# ---------------------------------------------------------------- Token 用量
+
+
+class UsageSceneOut(BaseModel):
+    """按场景分组的一行（用量页里"生成 / 对话 / 拆解 各烧了多少"）。"""
+
+    scene: str
+    calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost: float
+
+
+class UsageDayOut(BaseModel):
+    """某一天的用量汇总。用量页的柱状图按这个数组画。"""
+
+    day: str
+    calls: int
+    total_tokens: int
+    cost: float
+
+
+class UsageOut(BaseModel):
+    """/api/llm/usage 的响应：今日消耗 + 最近 N 天趋势 + 场景分组 + 余额折算的 token。
+
+    today 为空字典时说明一条用量都没记到（对面不回 usage 字段，或还没调过模型）——
+    前端要显示"暂无记录"而不是 0，0 和"没数据"是两回事。
+    """
+
+    today: UsageSceneOut | None = None  # 今天合计（没有记录则 None）
+    today_tokens: int = 0  # 今天总共多少 token（没记录也是 0，配合上一条区分"零消耗"）
+    days: list[UsageDayOut] = []  # 最近 N 天（升序，给图表用）
+    scenes: list[UsageSceneOut] = []  # 今天按场景分组
+    recent: list[UsageSceneOut] = []  # 最近的调用（每行一次调用，未分组）
+    days_back: int = 14  # days 覆盖的天数
+    token_left: int | None = None  # 余额折算的可用 token；None = 免费档/查不到
+    amount: float | None = None  # 余额（同一币种，单位元）；方舟免费额度这类没有"金额"概念 → None
+    currency: str | None = None
+    quota_ok: bool = False  # 余额本身查到了没有（false 时 token_left 无意义）
+    quota_note: str | None = None
+    low: bool = False  # token/余额偏低——服务端按 config.QUOTA_LOW_* 算好，前端只管变色
+    model: str = ""
+    label: str = ""
 
 
 # ---------------------------------------------------------------- 规划文档
@@ -106,9 +208,17 @@ class DirectionIn(BaseModel):
 
 class OkOut(BaseModel):
     ok: bool = True
+    message: str | None = None  # 可选的补充说明（如"已同步更新 5 条计划"）
 
 
 # ---------------------------------------------------------------- 每日计划
+
+
+class PlanStepView(BaseModel):
+    """一条拆解小步骤：文字 + 勾选态。"""
+
+    text: str
+    checked: bool = False
 
 
 class PlanTaskView(BaseModel):
@@ -121,9 +231,9 @@ class PlanTaskView(BaseModel):
     reason: str | None = None
     src: str | None = None
     wb: str | None = None
-    # 拆解出来的小步骤（点任务标题时由模型生成，存在计划文件里）。
-    # 只是"怎么做"的提示，不是任务：不计时长、不参与回写、不进统计。
-    steps: list[str] = []
+    # 拆解出来的小步骤（点任务标题时由模型生成、或你自己手写，存在计划文件里）。
+    # 可以勾，但**不是任务**：没有 src、不计时长、不参与回写、不进统计。
+    steps: list[PlanStepView] = []
 
 
 class WritebackView(BaseModel):
@@ -184,6 +294,9 @@ class ToggleResult(BaseModel):
     task: PlanTaskView
     writebacks: list[WritebackView] = []
     plan: PlanDetail
+    # 小步骤全勾完、而父任务还没勾时为 True：前端据此提醒用户"要不要把整条任务也标完成"。
+    # 不再像以前那样静默替用户勾父任务——勾了会触发回写，等于替他做了决定。
+    suggest_done: bool = False
 
 
 # ---------------------------------------------------------------- 异步生成

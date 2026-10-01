@@ -111,9 +111,11 @@ def _run(
         _update(job_id, step=step, message=message)
 
     try:
-        result = agent.generate_plan(
-            plan_dir, mat, available_hours, directions, llm, on_step=on_step
-        )
+        # 记账旁路的场景标签：后台线程里 contextvar 是独立的，得在这条链上现开一个
+        with agent.scene("生成"):
+            result = agent.generate_plan(
+                plan_dir, mat, available_hours, directions, llm, on_step=on_step
+            )
         plan = finalize(result, available_hours)
         _update(
             job_id,
