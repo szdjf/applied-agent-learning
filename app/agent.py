@@ -163,6 +163,27 @@ class PlanResult:
 # ---------------------------------------------------------------- 素材收集
 
 
+def _compress_doc(text: str) -> str:
+    """把一份路线文档压成"骨架"：只留标题行、checkbox 任务行、引言(>)行。
+
+    为什么能这么砍：模型排任务时只会从 `- [ ]（Nmin）` 这类行里挑（见 FORMAT_RULES），
+    纯散文段落/说明表格对它挑任务没用。砍掉能省一大截 token，且腾出的预算能让
+    "最近 7 天历史"重新塞进提示词（治"长期记忆白给"）。
+    安全边界：这只压"喂给模型看的那份副本"；回写打勾、校验找行号都读磁盘真实文件，
+    不受这里影响（模型给的行号本来也不可信，validate 按任务名回捞真行号）。
+    """
+    kept: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if (
+            s.startswith("#")          # 标题：保留阶段结构（### C1 · 工程化基座）
+            or s.startswith("- [")     # checkbox 任务行：模型要挑的就是它
+            or s.startswith(">")       # 引言：定位/周投入/教学模式摘要等
+        ):
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def collect_materials(
     plan_dir: Path,
     note_texts: list[str],
@@ -186,8 +207,12 @@ def collect_materials(
         mat.warnings.append("未找到 profile.md，规划质量会下降（请从 profile.example.md 复制一份）")
     mat.profile = mdio.read_profile()
 
+    def _doc_body(p: Path) -> str:
+        raw_text = p.read_text(encoding="utf-8")
+        return _compress_doc(raw_text) if config.COMPRESS_DOCS_FOR_PROMPT else raw_text
+
     mat.docs = "\n\n".join(
-        f"### 文件：{p.name}\n\n{p.read_text(encoding='utf-8')}"
+        f"### 文件：{p.name}\n\n{_doc_body(p)}"
         for p in mdio.scan_docs(plan_dir)
     )
 
@@ -447,7 +472,7 @@ HARD_CONSTRAINTS = f"""1. 主线每天必须出现，且主线（{_MAIN_PHRASE}�
 2. 主线优先排，后路填充剩余时间
 3. 按周配额分配时间：{_QUOTA_LINE}（合计 {_QUOTA_TOTAL_H:g}h/周）。当天时长不足时按比例压缩，但主线占比不得低于 50%；时间多出来优先给主线
 4. 主线内部：爬虫是主干，逆向是纵深——爬虫遇到 JS 加密/风控就往逆向钻，钻完回来继续爬
-5. 主线按知识点连续推进——接着最近 7 天在做/没做完的继续，不要每天换新主题
+5. 主线按文档行号顺序连续推进——从最靠前的未完成任务往后顺延，接着最近在做/没做完的继续，绝不跳过更靠前的未完成项去排更靠后的（收尾/验收类任务必须等前置都完成才排），不要每天换新主题
 6. 已完成的任务不要重复安排（文档里 - [x] 的跳过）
 7. 后路按产出物推进（做出能拿得出手的东西），不是"看完一章"
 8. AI Agent 前期是独立开发任务（调通 API / function calling / 记忆 / 工作流），不要强行和逆向绑定
@@ -462,7 +487,7 @@ FORMAT_RULES = """- 只挑文档里**带（Nmin）标注**且**未完成**（`- 
 - 单条任务不超过 120 分钟；一天总数不超过 6 条；总时长不得超过今日可用时长
 - **要把可用时长用满**：排完后若剩余额度 ≥ 15 分钟，就继续从文档里挑未完成任务补上（优先主线），直到用满 6 条上限、或文档里确实没有可排的条目为止。只排一两条就走人是不合格的
 - 复习类任务：`task_type` 填"复习"，`title` 以"复习："开头，时长 15~20 分钟，`src` 可为 null
-- 同一天主线要连续推进，不要跳着排
+- **主线必须按文档行号顺序顺延**：每个方向从"最靠前的未完成项"开始往后挑，**绝不跳过更靠前的未完成任务去挑更靠后的**（尤其不要越过中间任务直接排"里程碑/验收"这类收尾项——收尾项必须等它前面的任务都完成了才轮到）。例：W1D1、W1D2 已完成，就排 W1D3，不能直接排 W2D2
 
 输出 JSON（不要多余文字）：
 {"tasks": [{"title": "任务名", "direction": "爬虫", "minutes": 40,
@@ -746,10 +771,55 @@ def validate(
     # 实测就是这么丢掉复习的（4 条主线正好 240 分钟，一条复习都没有）。
     candidates = _fill_review(candidates, budget, warnings)
 
+    # 治跳步：先顺延（把越级挑的换回最靠前的未完成项），再补量——顺序不能反，
+    # 否则顺延掉越级任务后没东西补，会欠时长（实测 120/180）。
+    candidates = _enforce_order(candidates, main_pool or [], warnings)
+
     # 第 12 条：排不满时长就从主线池继续补（放在最后，把剩下的额度用满；补的全是主线，占比只会升）
     candidates = _fill_budget(candidates, budget, main_pool or [], warnings)
 
     return _sort_candidates(candidates), warnings
+
+
+def _enforce_order(
+    candidates: list[Candidate], main_pool: list[Candidate], warnings: list[str]
+) -> list[Candidate]:
+    """代码级强制主线按文档行号顺延（治"跳步"，呼应"代码决定不赌模型"）。
+
+    只动主线新学任务，不碰复习/后路。对每个主线方向：模型挑了 K 条，
+    就应是该方向"最靠前的 K 个未完成项"；若它跳过了更靠前的，就顺延回最靠前的 K 个。
+    main_pool 是"未完成且有(Nmin)的主线任务"，天然按文档顺序，取其前 K 个即正确答案。
+    """
+    if not config.ENFORCE_TASK_ORDER:
+        return candidates
+
+    # 每个方向的未完成主线，按真实行号升序
+    pool_by_dir: dict[str, list[Candidate]] = {}
+    for p in main_pool:
+        pool_by_dir.setdefault(p.direction, []).append(p)
+    for lst in pool_by_dir.values():
+        lst.sort(key=lambda p: p.doc_line or 0)
+
+    result = list(candidates)
+    for direction in config.MAIN_DIRECTIONS:
+        picked = [
+            c for c in result
+            if c.direction == direction and c.task_type != "复习"
+        ]
+        undone = pool_by_dir.get(direction, [])
+        if not picked or not undone:
+            continue
+        should = undone[: len(picked)]  # 该方向本该挑的最靠前的 K 个
+        if {c.doc_line for c in picked} == {s.doc_line for s in should}:
+            continue  # 已经是顺序正确的，不动
+        skipped = [c.title for c in picked if c.doc_line not in {s.doc_line for s in should}]
+        promoted = [s.title for s in should if s.doc_line not in {c.doc_line for c in picked}]
+        warnings.append(
+            f"顺序修正[{direction}]：检测到跳过更靠前的未完成任务，"
+            f"已顺延为「{'、'.join(promoted)}」（把「{'、'.join(skipped)}」往后挪）"
+        )
+        result = [c for c in result if c not in picked] + list(should)
+    return result
 
 
 def _dedupe(candidates: list[Candidate], warnings: list[str]) -> list[Candidate]:
