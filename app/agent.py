@@ -1168,6 +1168,13 @@ def _reverse_pick_candidate(target_day: str) -> Candidate | None:
     p = res["picked"]
     if not p:
         return None
+    day = _day_from_str(target_day)
+    # 预留时长按难度档走：工作日恒 easy、周末恒 hard（target_band 已把难度绑死星期）
+    pick_min = (
+        config.REVERSE_PICK_MINUTES_HARD
+        if reverse_pick.target_band(day) == "hard"
+        else config.REVERSE_PICK_MINUTES_EASY
+    )
     algo = p["algo"]
     algo_short = (algo[:20] + "…") if len(algo) > 20 else algo
     title = f"{REVERSE_PICK_MARK}·{p['name']}｜{p['diff']}｜{algo_short}"
@@ -1175,7 +1182,7 @@ def _reverse_pick_candidate(target_day: str) -> Candidate | None:
     return Candidate(
         title=title,
         direction="逆向",
-        minutes=config.REVERSE_PICK_MINUTES,
+        minutes=pick_min,
         task_type="新学",
         reason=reason,
         src=None,
@@ -1250,19 +1257,24 @@ def _generate_plan_body(
             result.warnings.append("模型给的任务一条都没通过校验（原因见上）")
         result.warnings.append("文档里没有可排的任务，请给规划文档里的任务补上（Nmin）时长标注")
 
-    # 升级 B：逆向"每天一题"自动选题（feature flag 默认关，开才生效）。
-    # 放在 validate 之后、build_plan_tasks 之前——合成任务 src=None 过不了 validate 那道
-    # "没有来源就拒"的闸，只能从这儿旁路进去；再交给 build_plan_tasks 正常按预算排。
+    # 升级 B：逆向"每天一题"自动选题——兜底 + 队首预留。
+    #   兜底：当天已排进别的逆向任务就不再补选题（别一天两条逆向抢预算,也就不会有"被挤掉"警告);
+    #         只有整天 0 条逆向时才注入,兑现"逆向天天有"的日课。
+    #   队首预留：注入时把选题放 accepted 首位。build_plan_tasks 按 rank 排序、同 rank 内
+    #              stable-sort 保 input 顺序 → 选题永远第一个记时,后面的爬虫大任务在剩余预算里排,
+    #              超预算的尾部大任务自然被裁。这样"预留"不用改 validate 的 budget、逻辑天然对。
+    #   注：合成任务 src=None 过不了 validate 那道"没有来源就拒"的闸,只能从这儿旁路进去。
     reverse_injected = False
-    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()):
+    has_reverse_task = any(c.direction == "逆向" for c in accepted)
+    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()) and not has_reverse_task:
         rc = _reverse_pick_candidate(mat.target_day)
         if rc:
-            # 去掉模型可能一并排进来的那条一次性"挑一题"路线任务，免得同一天出现两条逆向选题
+            # 去掉模型可能一并排进来的那条一次性"挑一题"路线任务（防 validate 之前它就没进 accepted 的边角）
             accepted = [
                 c for c in accepted
                 if not (c.direction == "逆向" and "挑" in c.title and "题" in c.title)
             ]
-            accepted.append(rc)
+            accepted.insert(0, rc)  # 队首预留,保证选题不被大任务挤掉
             reverse_injected = True
         else:
             result.warnings.append(
@@ -1271,10 +1283,15 @@ def _generate_plan_body(
 
     result.tasks = build_plan_tasks(accepted, available_hours)
 
-    # 合成选题可能被当天预算裁掉（主线任务已把时长占满）——给它一次明确说明，别静默消失。
+    # 兜底注入后极端情况下仍可能被裁（比如当天预算本来就 < pick_min）——留一条明确说明。
     if reverse_injected and not any(REVERSE_PICK_MARK in t.title for t in result.tasks):
+        _band = reverse_pick.target_band(_day_from_str(mat.target_day))
+        _pick_min = (
+            config.REVERSE_PICK_MINUTES_HARD if _band == "hard"
+            else config.REVERSE_PICK_MINUTES_EASY
+        )
         result.warnings.append(
-            f"今日一题未能排入：当天时长已被主线排满，放不下这 {config.REVERSE_PICK_MINUTES} 分钟"
+            f"今日一题未能排入：当天预算放不下这条 {_pick_min}min 的{'难档' if _band=='hard' else '简单档'}选题"
         )
     return result
 

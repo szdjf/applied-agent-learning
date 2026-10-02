@@ -178,9 +178,11 @@ ENV_FILE = BASE_DIR / ".env"
 
 # ---------------------------------------------------------------- 逆向"每天一题"自动选题（升级 B）
 
-# feature flag：默认关。逻辑已建好并跑通真实数据自测，等你确认后把这里改 True 才生效。
+# feature flag：当前开着（已用真实 GLM 流水线跨天验证）。想停用改回 False 即可。
 AUTO_PICK_REVERSE = True
-REVERSE_PICK_MINUTES = 15  # "今日一题"这条任务的时长（分钟）
+REVERSE_PICK_MINUTES_EASY = 15  # 工作日（简单档）选题预算：一条 easy 题约 15min
+REVERSE_PICK_MINUTES_HARD = 60  # 周末（难档）选题预算：滑块/vmp/wasm/补环境 实际耗时远高于 easy
+# 注：这是"预算预留"不是"实际耗时"；题做久了也算超支，但预留按难度档给，别一刀切 15。
 # 两张表路径：默认本机 E:\逆向练习记录\，可用同名环境变量覆盖（换机 / 挪目录不用改代码）。
 #   待做网站.xlsx = 只读题库（选题模块绝不写回）；已做.xlsx = 只追加台账（记完成的题）。
 REVERSE_CATALOG_PATH = Path(os.getenv("REVERSE_CATALOG_PATH") or r"E:\逆向练习记录\待做网站.xlsx")
