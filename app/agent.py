@@ -20,6 +20,7 @@ from pathlib import Path
 import config
 import httpx
 from app import mdio
+from app import reverse_pick
 
 # ---------------------------------------------------------------- token 记账旁路
 
@@ -236,6 +237,20 @@ def collect_materials(
     return mat
 
 
+def _strip_synthetic_picks(text: str) -> str:
+    """把历史计划里"今日一题"合成任务及其"选题依据"理由行剔掉，别喂给模型。
+
+    不滤的话：昨天那条合成选题进了【历史计划】，模型今天会照猫画虎"自己编一条今日一题"
+    ——它没有合法 src，validate 一律拒（"这条任务在文件里已不存在"），白白刷警告。
+    合成选题由代码在 validate 之后注入，本就不该走模型的选任务那条路。
+    """
+    keep = [
+        ln for ln in text.splitlines()
+        if REVERSE_PICK_MARK not in ln and REVERSE_PICK_REASON_MARK not in ln
+    ]
+    return "\n".join(keep)
+
+
 def trim_history(mat: Materials) -> None:
     """按当前的 mat.docs 裁"最近 N 天计划"：超 MAX_INPUT_CHARS 就从最旧的一天开始丢。
 
@@ -245,7 +260,7 @@ def trim_history(mat: Materials) -> None:
     预算空出来一大截，得按新的文档长度重算一次，历史才留得住。
     """
     days = [d for d in mdio.list_plan_dates() if d <= mat.target_day][: config.HISTORY_DAYS]
-    histories = [mdio.read_plan(d) or "" for d in days]
+    histories = [_strip_synthetic_picks(mdio.read_plan(d) or "") for d in days]
     while histories and _total_len(mat, histories) > config.MAX_INPUT_CHARS:
         histories.pop()  # 丢掉最旧的一天
         mat.truncated = True
@@ -1126,6 +1141,48 @@ def build_plan_tasks(
     return tasks
 
 
+def _day_from_str(s: str) -> date:
+    """把 YYYY-MM-DD 安全解析成 date；空/格式错都回退到今天。"""
+    try:
+        return date.fromisoformat(s) if s else date.today()
+    except ValueError:
+        return date.today()
+
+
+# 合成"今日一题"任务的固定前缀：dedup / 历史过滤 / 落盘判定都靠这两个标记认出它，
+# 集中在这儿免得字符串散在多处漂移（改一个忘了改另一个就出隐蔽 bug）。
+REVERSE_PICK_MARK = "今日一题"
+REVERSE_PICK_REASON_MARK = "选题依据"
+
+
+def _reverse_pick_candidate(target_day: str) -> Candidate | None:
+    """升级 B：算出目标日的"今日一题"，包成一条 src=None 的合成候选。
+
+    src=None 是刻意的：这条不是路线文档里的某个里程碑，而是每天重复的练手题，
+    勾它不该回写去把路线里那一行永久划掉。完成与否由 已做.xlsx 台账单独记。
+    取不到候选（题库刷空）返回 None，由调用方给中文警告。
+    """
+    res = reverse_pick.pick_daily(
+        _day_from_str(target_day), config.REVERSE_CATALOG_PATH, config.REVERSE_DONE_PATH
+    )
+    p = res["picked"]
+    if not p:
+        return None
+    algo = p["algo"]
+    algo_short = (algo[:20] + "…") if len(algo) > 20 else algo
+    title = f"{REVERSE_PICK_MARK}·{p['name']}｜{p['diff']}｜{algo_short}"
+    reason = f"{REVERSE_PICK_REASON_MARK}：" + "；".join(res["hit_rules"])
+    return Candidate(
+        title=title,
+        direction="逆向",
+        minutes=config.REVERSE_PICK_MINUTES,
+        task_type="新学",
+        reason=reason,
+        src=None,
+        doc_line=0,
+    )
+
+
 def generate_plan(
     plan_dir: Path,
     mat: Materials,
@@ -1193,7 +1250,32 @@ def _generate_plan_body(
             result.warnings.append("模型给的任务一条都没通过校验（原因见上）")
         result.warnings.append("文档里没有可排的任务，请给规划文档里的任务补上（Nmin）时长标注")
 
+    # 升级 B：逆向"每天一题"自动选题（feature flag 默认关，开才生效）。
+    # 放在 validate 之后、build_plan_tasks 之前——合成任务 src=None 过不了 validate 那道
+    # "没有来源就拒"的闸，只能从这儿旁路进去；再交给 build_plan_tasks 正常按预算排。
+    reverse_injected = False
+    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()):
+        rc = _reverse_pick_candidate(mat.target_day)
+        if rc:
+            # 去掉模型可能一并排进来的那条一次性"挑一题"路线任务，免得同一天出现两条逆向选题
+            accepted = [
+                c for c in accepted
+                if not (c.direction == "逆向" and "挑" in c.title and "题" in c.title)
+            ]
+            accepted.append(rc)
+            reverse_injected = True
+        else:
+            result.warnings.append(
+                "逆向自动选题：待做表没有可推的题（可能都刷过了），请往 待做网站.xlsx 补新站"
+            )
+
     result.tasks = build_plan_tasks(accepted, available_hours)
+
+    # 合成选题可能被当天预算裁掉（主线任务已把时长占满）——给它一次明确说明，别静默消失。
+    if reverse_injected and not any(REVERSE_PICK_MARK in t.title for t in result.tasks):
+        result.warnings.append(
+            f"今日一题未能排入：当天时长已被主线排满，放不下这 {config.REVERSE_PICK_MINUTES} 分钟"
+        )
     return result
 
 

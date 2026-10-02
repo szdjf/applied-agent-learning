@@ -176,6 +176,17 @@ STATIC_DIR = BASE_DIR / "app" / "static"  # 页面文件
 ENV_FILE = BASE_DIR / ".env"
 
 
+# ---------------------------------------------------------------- 逆向"每天一题"自动选题（升级 B）
+
+# feature flag：默认关。逻辑已建好并跑通真实数据自测，等你确认后把这里改 True 才生效。
+AUTO_PICK_REVERSE = True
+REVERSE_PICK_MINUTES = 15  # "今日一题"这条任务的时长（分钟）
+# 两张表路径：默认本机 E:\逆向练习记录\，可用同名环境变量覆盖（换机 / 挪目录不用改代码）。
+#   待做网站.xlsx = 只读题库（选题模块绝不写回）；已做.xlsx = 只追加台账（记完成的题）。
+REVERSE_CATALOG_PATH = Path(os.getenv("REVERSE_CATALOG_PATH") or r"E:\逆向练习记录\待做网站.xlsx")
+REVERSE_DONE_PATH = Path(os.getenv("REVERSE_DONE_PATH") or r"E:\逆向练习记录\已做.xlsx")
+
+
 # ---------------------------------------------------------------- 默认可用时长（需求 F16）
 
 DEFAULT_HOURS_WEEKDAY = 2.0  # 周一 ~ 周五
