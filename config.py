@@ -20,30 +20,50 @@ load_dotenv(BASE_DIR / ".env")
 
 # ---------------------------------------------------------------- 大模型
 
-# Key 的来路有两条：① .env 里的环境变量（os.getenv）；② 页面右上角【模型】里填，存本地
+# Key 的来路有两条：① .env 里的环境变量（os.getenv）；② 模型配置页 /providers 里填，存本地
 # data/study.db（该目录已被 .gitignore 排除）。无论哪条，都不许把 Key 字面量写进 .py 文件。
 GLM_API_KEY = (os.getenv("GLM_API_KEY") or "").strip()  # 空 → 启动时警告
-DEEPSEEK_API_KEY = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
+# 其余各家的 Key 不建模块级变量：需要时由 env_api_key() 按预设里的 env_key 现取，
+# 免得加一家就要在文件顶部多写一行、又漏改。
 
-# 内置模型预设（页面右上角【模型】按钮里能选这三家）。
-# 三家都走 OpenAI 兼容协议（POST {base_url}/chat/completions），所以"换模型"换的就是
-# 三样东西：接口地址、模型名、Key。这里只是**出厂默认值**，页面上保存过的会盖掉它。
+# 内置模型预设（模型配置页 /providers 每列一张卡片，这几家是"出厂默认值"，
+# 页面上保存过的会盖掉它）。
 #   env_key —— 页面上没填过 Key 时去哪个环境变量里找（保住"只配 .env 也能用"的老用法；
-#              中转站不给环境变量，一律页面上填）。
+#              没有 env_key 的（local/custom/ark/bailian）一律去页面 /providers 上填）。
+#   注意 DeepSeek 官方那家已移除：你实际用的 deepseek-v4-1-flash、豆包 seed 本来就是
+#   走「火山方舟」跑的，想调就在 ark 那家填对应模型名，不需要单列一家。
 LLM_PRESETS = {
     "glm": {
         "label": "智谱 GLM",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         # 用 -flash 后缀这个免费档，别写 "glm-4"（那是收费的，免费账号会直接 429 余额不足）。
         # 一个后缀之差就是"能跑"和"要充值"的区别，实测过的坑，写在这儿免得再踩。
+        # 想换 glm-4.x-flash 之类，去 /providers 页改模型名即可，不必动这里。
         "model": "glm-4-flash",
         "env_key": "GLM_API_KEY",
     },
-    "deepseek": {
-        "label": "DeepSeek",
-        "base_url": "https://api.deepseek.com",
-        "model": "deepseek-flash",  # 即 DeepSeek-V4.1-Flash
-        "env_key": "DEEPSEEK_API_KEY",
+    "bailian": {
+        "label": "阿里云百炼",
+        # OpenAI 兼容端点（走 {base_url}/chat/completions）。原生 SDK 是另一个地址，不用它。
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+        "env_key": "BAILIAN_API_KEY",
+    },
+    "ark": {
+        "label": "火山方舟",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        # 方舟的 model 填的是「接入点 ID」(ep-xxxx) 或基础模型名（doubao-seed-… /
+        # deepseek-v4-1-flash…）。每家不一样，留空让用户在 /providers 上填自己那个。
+        "model": "",
+        "env_key": "ARK_API_KEY",
+    },
+    "local": {
+        "label": "本地部署（Ollama）",
+        "base_url": "http://localhost:11434/v1",
+        "model": "qwen3:8b",
+        # 本地没有"平台额度"、也不校验真 Key：留空时由 _llm_fields 自动塞一个占位，
+        # 让 OpenAI 兼容协议的 Authorization 头不为空即可（Ollama 会忽略它）。
+        "env_key": "",
     },
     "custom": {
         "label": "自定义（中转站）",
@@ -54,32 +74,10 @@ LLM_PRESETS = {
 }
 DEFAULT_LLM_PROVIDER = "glm"  # 一次都没配过时，用哪一家
 
-# ---- 对话抽屉顶部那个下拉列出的「常用模型」（一键切，不用翻上百个原始模型名）
-# 每项 = 友好显示名 + 落到哪一家(provider) + 用哪个模型名；选一下 = 连服务商带模型一起切。
-# 当前的实际接法：DS 和豆包都走火山方舟、**共用同一个 Key**（Key 存在 custom 这一档里），
-# 所以它俩的 provider 都写 custom；GLM 走智谱官方。
-# 注意：这里只管"快速切到常用三家"，地址 / Key 仍在【模型】弹窗里维护；
-# 若哪天把 custom 的地址改去了别的中转站，DS / 豆包这两项会跟着变，届时改这里即可。
-LLM_CHOICES = [
-    {
-        "key": "deepseek",
-        "label": "DeepSeek-V4.1-Flash",
-        "provider": "custom",
-        "model": "deepseek-v4-1-flash-260910",
-    },
-    {
-        "key": "doubao",
-        "label": "豆包 Seed-2.1-lite",
-        "provider": "custom",
-        "model": "doubao-seed-2-1-lite-260915",
-    },
-    {
-        "key": "glm",
-        "label": "智谱 GLM-4-Flash",
-        "provider": "glm",
-        "model": "glm-4-flash",
-    },
-]
+# ---- 首页对话栏那个"常用模型"快捷下拉：已取消。
+# 换模型 / 换服务商统一收到独立配置页 /providers 上做（那儿每家一张卡片 + 一键"设为当前"）。
+# 保留这个空列表只是为了不打扰 LLMOut.choices 的形状；不要再往里加快捷项。
+LLM_CHOICES: list[dict] = []
 
 
 def env_api_key(provider: str) -> str:
@@ -267,7 +265,7 @@ ENFORCE_TASK_ORDER = True
 KEEP_RECENT_NOTES = 30  # 截断时保留的想法条数
 HISTORY_DAYS = 7  # 送进提示词的历史计划天数
 MAX_FUTURE_DAYS = 7  # 最多允许提前几天生成计划（今天是 0，即最远能排到 今天+7 天）
-LLM_TIMEOUT = 60  # 单步大模型超时（秒）
+LLM_TIMEOUT = 120  # 单步大模型超时（秒）。思考型模型长 prompt 下 60s 会不够，见下方关思考说明
 LLM_RETRY = 1  # JSON 解析失败重试次数
 # ---- 思考型模型（v1.20 实测修复）----
 # 方舟 deepseek-v4.1-flash 是思考型模型：思考与正文**共享 max_tokens**。
@@ -278,10 +276,17 @@ LLM_RETRY = 1  # JSON 解析失败重试次数
 # glm-4-flash 等非思考模型不命中名单：不带 thinking、仍用 LLM_MAX_TOKENS=4095（智谱上限）
 # doubao-seed 系列同样是思考型（实测 doubao-seed-2-1-lite 关思考后正常返回，reasoning_tokens=0）
 LLM_THINKING_OFF = ("deepseek-v4", "deepseek-flash", "doubao-seed")  # → 请求带 thinking=disabled
+# 百炼(DashScope)的 Qwen3 系是混合思考模型：实测默认开思考、思考与正文共享 max_tokens，
+# 长 prompt 下单是思考就几十秒 → 生成第 2 步(select_tasks)超时。百炼认 enable_thinking:false
+# （实测同一条 prompt：默认 21.4s / reasoning_tokens=929 → 关掉后 2.1s / reasoning=0）。
+# 这是 DashScope 专有字段，只对 base_url 命中下面主机的请求下发，别发给别家（别家可能 400）。
+LLM_HOST_THINKING_OFF = ("dashscope.aliyuncs.com",)
 LLM_MAX_TOKENS_BY_MODEL = {  # 模型名子串 → 覆盖 LLM_MAX_TOKENS
     "deepseek-v4": 8192,
     "deepseek-flash": 8192,
     "doubao-seed": 8192,
+    # 本地 Qwen3 8B：保留思考模式，思考 + 正文共享输出额度，4095 会被思考吃光，提到 8192
+    "qwen3": 8192,
 }
 # 单次输出上限。不传时 GLM 走"动态计算"的默认值，长回答会被腰斩（对话里"话说一半"就是这么来的）。
 # 4095 = glm-4-flash 官方输出上限，也是内置各模型里最小的那个上限，换 DeepSeek/中转站同样不会超限报 400。

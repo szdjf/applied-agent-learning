@@ -1,3 +1,7 @@
+/* 霞鹜文楷（屏幕版）：只用于 .brand 等少数标题，给站点一点手写书卷气。
+   字体按 unicode-range 分包按需加载，不会整包阻塞；jsdelivr 与 Bootstrap 同一 CDN。 */
+@import url("https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.7.0/style.css");
+
 /* ============================================================================
    每日学习规划系统 —— 共用样式
    两个页面都引入本文件；页面用 <body data-bg="plan|materials"> 选择各自的壁纸。
@@ -8,23 +12,24 @@
    ========================================================================== */
 
 :root {
-  /* 玻璃 */
-  --glass: rgba(255, 255, 255, 0.58);
-  --glass-soft: rgba(255, 255, 255, 0.42);
-  --glass-line: rgba(255, 255, 255, 0.42);
+  /* 玻璃：带一点米白暖调，和秋日壁纸同温 */
+  --glass: rgba(255, 251, 243, 0.6);
+  --glass-soft: rgba(255, 250, 240, 0.44);
+  --glass-line: rgba(255, 248, 236, 0.5);
   --glass-blur: blur(20px) saturate(125%);
-  --shadow-sm: 0 2px 8px rgba(8, 15, 30, 0.12);
-  --shadow: 0 10px 30px rgba(8, 15, 30, 0.2);
-  --shadow-lg: 0 18px 44px rgba(8, 15, 30, 0.28);
+  --shadow-sm: 0 2px 8px rgba(74, 50, 32, 0.14);
+  --shadow: 0 10px 30px rgba(74, 50, 32, 0.22);
+  --shadow-lg: 0 18px 44px rgba(74, 50, 32, 0.3);
 
-  /* 文字 */
-  --ink: #101a26;
-  --ink-soft: #46566a;
+  /* 文字：深棕墨 + 浅棕灰，不再是冷蓝黑 */
+  --ink: #3b2f27;
+  --ink-soft: #7c6b5c;
 
-  /* 三个方向的强调色（贯穿进度条 / 分组标题 / 标签） */
-  --c-main: #3b5bdb;
-  --c-side: #64748b;
-  --c-review: #0f766e;
+  /* 三个方向的强调色（贯穿进度条 / 分组标题 / 标签）：
+     主线=陶土橙（枫叶），支线=暖灰棕，复习=橄榄绿 */
+  --c-main: #c2603e;
+  --c-side: #8a7663;
+  --c-review: #6e7f4e;
 
   --radius: 16px;
   --radius-sm: 10px;
@@ -43,8 +48,8 @@ body {
   min-height: 100vh;
   margin: 0;
   color: var(--ink);
-  background-color: #2b3a55;
-  background-image: linear-gradient(140deg, #4c6ef5 0%, #7048a8 55%, #b8497a 100%);
+  background-color: #4a3626;
+  background-image: linear-gradient(140deg, #7d5c40 0%, #a87a4e 55%, #c28452 100%);
 }
 
 /* 壁纸层：轻微虚化，把壁纸推远一档，前景文字就不会和背景"抢戏" */
@@ -67,7 +72,7 @@ body::after {
   z-index: -1;
   background:
     radial-gradient(130% 70% at 50% 0%, rgba(255, 255, 255, 0.12), transparent 62%),
-    linear-gradient(180deg, rgba(9, 15, 28, 0.24) 0%, rgba(9, 15, 28, 0.46) 100%);
+    linear-gradient(180deg, rgba(58, 42, 28, 0.24) 0%, rgba(58, 42, 28, 0.46) 100%);
 }
 
 body[data-bg="plan"] {
@@ -148,9 +153,10 @@ body[data-bg="usage"] {
   align-items: center;
   gap: 0.6rem;
   margin: 0;
-  font-size: 1.05rem;
+  font-family: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", KaiTi, serif;
+  font-size: 1.12rem;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
 }
 
 .brand::before {
@@ -158,7 +164,7 @@ body[data-bg="usage"] {
   width: 4px;
   height: 1.1em;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--c-main), #8b5cf6);
+  background: linear-gradient(180deg, var(--c-main), #d9a03c);
 }
 
 /* 顶栏容器：窄屏时允许换行，items 之间留出行距（否则挤成一行会溢出） */
@@ -195,9 +201,9 @@ body[data-bg="usage"] {
 }
 
 #nav .nav-link.is-active {
-  background: linear-gradient(180deg, #4263eb, #3b5bdb);
+  background: linear-gradient(180deg, #ce7248, #c2603e);
   color: #fff;
-  box-shadow: 0 2px 8px rgba(59, 91, 219, 0.35);
+  box-shadow: 0 2px 8px rgba(194, 96, 62, 0.4);
 }
 
 /* -------------------------------------------------------------- 日期栏 */
@@ -233,8 +239,8 @@ body[data-bg="usage"] {
   display: inline-block;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
-  background: rgba(15, 118, 110, 0.14);
-  color: #0b5f59;
+  background: rgba(110, 127, 78, 0.14);
+  color: #57653b;
   font-family: var(--font-num);
   font-weight: 700;
 }
@@ -270,8 +276,8 @@ body[data-bg="usage"] {
 .progress {
   height: 9px;
   border-radius: 999px;
-  background-color: rgba(9, 15, 28, 0.16);
-  box-shadow: inset 0 1px 2px rgba(8, 15, 30, 0.12);
+  background-color: rgba(58, 42, 28, 0.16);
+  box-shadow: inset 0 1px 2px rgba(74, 50, 32, 0.12);
   overflow: hidden;
 }
 
@@ -281,15 +287,15 @@ body[data-bg="usage"] {
 }
 
 .bg-main {
-  background: linear-gradient(90deg, #4263eb, #5c7cfa);
+  background: linear-gradient(90deg, #ce7248, #d98b5f);
 }
 
 .bg-side {
-  background: linear-gradient(90deg, #64748b, #94a3b8);
+  background: linear-gradient(90deg, #8a7663, #b0a08c);
 }
 
 .bg-review {
-  background: linear-gradient(90deg, #0f766e, #14b8a6);
+  background: linear-gradient(90deg, #6e7f4e, #93a664);
 }
 
 /* ---------------------------------------------------------------- 任务行 */
@@ -440,7 +446,7 @@ body[data-bg="usage"] {
   margin-right: 0.35rem;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.66);
-  box-shadow: inset 0 0 0 1px rgba(9, 15, 28, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(58, 42, 28, 0.08);
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--ink-soft);
@@ -465,7 +471,7 @@ body[data-bg="usage"] {
   height: 1.15em;
   margin-top: 0.18em !important;
   cursor: pointer;
-  border-color: rgba(9, 15, 28, 0.3);
+  border-color: rgba(58, 42, 28, 0.3);
   transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -476,7 +482,7 @@ body[data-bg="usage"] {
 
 .form-check-input:focus {
   border-color: var(--c-main);
-  box-shadow: 0 0 0 0.2rem rgba(59, 91, 219, 0.2);
+  box-shadow: 0 0 0 0.2rem rgba(194, 96, 62, 0.2);
 }
 
 /* 分组标题 */
@@ -519,13 +525,13 @@ body[data-bg="usage"] {
 }
 
 .wb-ok {
-  background: rgba(15, 118, 110, 0.16);
-  color: #0b5f59;
+  background: rgba(110, 127, 78, 0.16);
+  color: #57653b;
 }
 
 .wb-wait {
-  background: rgba(59, 91, 219, 0.12);
-  color: #2f47b0;
+  background: rgba(194, 96, 62, 0.12);
+  color: #8f3f22;
 }
 
 .wb-fail {
@@ -551,7 +557,8 @@ body[data-bg="usage"] {
 }
 
 .empty-state .title {
-  font-size: 0.92rem;
+  font-family: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", KaiTi, serif;
+  font-size: 1.02rem;
   font-weight: 600;
   color: var(--ink);
 }
@@ -582,7 +589,7 @@ code.path {
   padding: 0.1rem 0.4rem;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.5);
-  color: #2f47b0;
+  color: #8f3f22;
   font-size: 0.92em;
 }
 
@@ -615,8 +622,8 @@ code.path {
 }
 
 .notice-ok {
-  background: rgba(209, 250, 229, 0.62);
-  color: #0b5f59;
+  background: rgba(228, 238, 208, 0.66);
+  color: #57653b;
 }
 
 .notice-warn {
@@ -654,7 +661,7 @@ code.path {
 .form-control,
 .form-select {
   background-color: rgba(255, 255, 255, 0.7);
-  border-color: rgba(9, 15, 28, 0.14);
+  border-color: rgba(58, 42, 28, 0.14);
   border-radius: var(--radius-sm);
 }
 
@@ -662,7 +669,7 @@ code.path {
 .form-select:focus {
   background-color: rgba(255, 255, 255, 0.92);
   border-color: var(--c-main);
-  box-shadow: 0 0 0 0.2rem rgba(59, 91, 219, 0.18);
+  box-shadow: 0 0 0 0.2rem rgba(194, 96, 62, 0.18);
 }
 
 .form-label {
@@ -688,11 +695,12 @@ code.path {
 
 .btn:not(:disabled):hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(8, 15, 30, 0.18);
+  box-shadow: 0 6px 16px rgba(74, 50, 32, 0.18);
 }
 
 .btn:not(:disabled):active {
-  transform: translateY(0);
+  transform: translateY(0) scale(0.97);
+  box-shadow: 0 1px 3px rgba(74, 50, 32, 0.16);
 }
 
 .btn-sm {
@@ -700,29 +708,29 @@ code.path {
 }
 
 .btn-primary {
-  --bs-btn-bg: #3b5bdb;
-  --bs-btn-border-color: #3b5bdb;
-  --bs-btn-hover-bg: #3450c4;
-  --bs-btn-hover-border-color: #3450c4;
-  --bs-btn-active-bg: #2f47b0;
-  --bs-btn-active-border-color: #2f47b0;
-  --bs-btn-disabled-bg: #8798c9;
-  --bs-btn-disabled-border-color: #8798c9;
+  --bs-btn-bg: #c2603e;
+  --bs-btn-border-color: #c2603e;
+  --bs-btn-hover-bg: #a84c2c;
+  --bs-btn-hover-border-color: #a84c2c;
+  --bs-btn-active-bg: #8f3f22;
+  --bs-btn-active-border-color: #8f3f22;
+  --bs-btn-disabled-bg: #c9ae98;
+  --bs-btn-disabled-border-color: #c9ae98;
 }
 
 .btn-success {
-  --bs-btn-bg: #0f766e;
-  --bs-btn-border-color: #0f766e;
-  --bs-btn-hover-bg: #0b5f59;
-  --bs-btn-hover-border-color: #0b5f59;
+  --bs-btn-bg: #6e7f4e;
+  --bs-btn-border-color: #6e7f4e;
+  --bs-btn-hover-bg: #57653b;
+  --bs-btn-hover-border-color: #57653b;
 }
 
 .btn-outline-primary {
   --bs-btn-bg: rgba(255, 255, 255, 0.55);
-  --bs-btn-color: #2f47b0;
-  --bs-btn-border-color: rgba(59, 91, 219, 0.55);
-  --bs-btn-hover-bg: #3b5bdb;
-  --bs-btn-hover-border-color: #3b5bdb;
+  --bs-btn-color: #8f3f22;
+  --bs-btn-border-color: rgba(194, 96, 62, 0.55);
+  --bs-btn-hover-bg: #c2603e;
+  --bs-btn-hover-border-color: #c2603e;
 }
 
 .btn-outline-secondary {
@@ -765,7 +773,7 @@ code.path {
   overflow: auto;
   margin: 0;
   padding: 0.85rem;
-  background: rgba(9, 15, 28, 0.05);
+  background: rgba(58, 42, 28, 0.05);
   border-radius: var(--radius-sm);
   font-size: 0.8rem;
   white-space: pre-wrap;
@@ -779,8 +787,13 @@ code.path {
   color: var(--ink-soft) !important;
 }
 
+.badge.text-bg-primary {
+  background: linear-gradient(180deg, #ce7248, #c2603e) !important;
+  color: #fff;
+}
+
 .badge.text-bg-secondary {
-  background-color: rgba(100, 116, 139, 0.85) !important;
+  background-color: rgba(138, 118, 99, 0.85) !important;
 }
 
 .alert-secondary {
@@ -794,7 +807,7 @@ code.path {
 }
 
 ::selection {
-  background: rgba(59, 91, 219, 0.24);
+  background: rgba(194, 96, 62, 0.24);
 }
 
 /* --------------------------------------------------------------- 动效 */
@@ -829,7 +842,7 @@ code.path {
 }
 
 :focus-visible {
-  outline: 2px solid rgba(59, 91, 219, 0.75);
+  outline: 2px solid rgba(194, 96, 62, 0.75);
   outline-offset: 2px;
 }
 
@@ -1022,8 +1035,8 @@ body.chat-open .chat-dock {
 
 .chat-msg.user {
   align-self: flex-end;
-  background: rgba(59, 91, 219, 0.14);
-  border-color: rgba(59, 91, 219, 0.24);
+  background: rgba(194, 96, 62, 0.14);
+  border-color: rgba(194, 96, 62, 0.24);
 }
 
 .chat-msg.assistant {
@@ -1040,9 +1053,9 @@ body.chat-open .chat-dock {
 .chat-req {
   margin-top: 0.4rem;
   padding-top: 0.35rem;
-  border-top: 1px dashed rgba(59, 91, 219, 0.3);
+  border-top: 1px dashed rgba(194, 96, 62, 0.3);
   font-size: 0.75rem;
-  color: #2f47b0;
+  color: #8f3f22;
 }
 
 .chat-empty {
@@ -1094,7 +1107,7 @@ body.chat-open .chat-dock {
   content: "";
   position: absolute;
   inset: 0 4px;
-  background: rgba(59, 91, 219, 0.35);
+  background: rgba(194, 96, 62, 0.35);
   opacity: 0;
   transition: opacity 0.15s;
 }
@@ -1192,7 +1205,7 @@ body.chat-resizing {
 }
 
 .usage-figure-value.is-ok {
-  color: #0f766e;
+  color: #6e7f4e;
 }
 
 /* 近 N 天柱状图：纯 div 画的，不引图表库（本项目口径：样式只有一处来源） */
@@ -1217,7 +1230,7 @@ body.chat-resizing {
 .usage-bar {
   width: 100%;
   min-height: 2px;
-  background: linear-gradient(180deg, #14b8a6, #0f766e);
+  background: linear-gradient(180deg, #93a664, #6e7f4e);
   border-radius: 3px 3px 0 0;
 }
 

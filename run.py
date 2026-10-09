@@ -47,15 +47,15 @@ def self_check() -> list[str]:
     """
     warnings: list[str] = []
 
-    # 1. .env / API Key（没配也能跑，页面右上角【模型】里随时能补）
+    # 1. .env / API Key（没配也能跑，模型配置页 /providers 里随时能补）
     if not config.ENV_FILE.exists():
         warnings.append(
             "未找到 .env —— 可复制 .env.example 为 .env 填 Key，"
-            "或启动后在页面右上角【模型】里填"
+            "或启动后在模型配置页 /providers 里填"
         )
-    elif not (config.GLM_API_KEY or config.DEEPSEEK_API_KEY):
+    elif not any(config.env_api_key(p) for p in config.LLM_PRESETS):
         warnings.append(
-            "环境变量里没有任何模型的 API Key —— 若也没在页面【模型】里填过，生成计划会调用大模型失败"
+            "环境变量里没有任何模型的 API Key —— 若也没在 /providers 配置页里填过，生成计划会调用大模型失败"
         )
 
     # 2. profile.md

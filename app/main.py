@@ -37,6 +37,7 @@ from app.schemas import (
     GenerateIn,
     JobCreatedOut,
     JobStatus,
+    LLMActiveIn,
     LLMChoiceOut,
     LLMIn,
     LLMModelsOut,
@@ -143,6 +144,12 @@ def materials() -> FileResponse:
 def usage_page() -> FileResponse:
     """Token 用量页：今天烧了多少、余额还能用多少。"""
     return _page("usage.html")
+
+
+@app.get("/providers", include_in_schema=False)
+def providers_page() -> FileResponse:
+    """模型配置页：各服务商的接口地址 / 模型名 / Key，以及"当前用哪家"的切换。"""
+    return _page("providers.html")
 
 
 # ================================================================ 服务层小工具
@@ -374,19 +381,27 @@ def _llm_fields(db: Session, provider: str) -> dict:
     """某一家当前生效的 地址 / 模型名 / Key。
 
     取值顺序：页面上存过的 → 出厂预设。Key 多一层：页面没存过就去环境变量里找
-    （.env 里的 GLM_API_KEY / DEEPSEEK_API_KEY），这样"只配 .env 也能用"的老用法不变。
+    （.env 里的 GLM_API_KEY 等），这样"只配 .env 也能用"的老用法不变。
+    本地部署（local）不校验真 Key，但 OpenAI 兼容协议要 Authorization 头非空——没 Key
+    时在这儿统一塞一个占位 "ollama"，省得调用/测试/切换/额度各处各写一遍。
     """
     preset = config.LLM_PRESETS[provider]
     saved = (_llm_store(db).get("providers") or {}).get(provider) or {}
+    key = str(saved.get("api_key") or config.env_api_key(provider)).strip()
+    if provider == "local" and not key:
+        key = "ollama"
     return {
         "base_url": str(saved.get("base_url") or preset["base_url"]).strip(),
         "model": str(saved.get("model") or preset["model"]).strip(),
-        "api_key": str(saved.get("api_key") or config.env_api_key(provider)).strip(),
+        "api_key": key,
     }
 
 
 def _llm_config(db: Session) -> agent.LLMConfig:
-    """组装成 agent 要的那套调用配置（三步管线、对话都从这儿取）。"""
+    """组装成 agent 要的那套调用配置（三步管线、对话都从这儿取）。
+
+    本地 Key 占位已在 _llm_fields 里统一处理好，这里直接取用。
+    """
     return agent.LLMConfig(**_llm_fields(db, _llm_active(db)))
 
 
@@ -461,20 +476,56 @@ def get_llm(db: Session = Depends(get_db)) -> LLMOut:
 
 @app.put("/api/llm", response_model=LLMOut, tags=["模型"])
 def save_llm(payload: LLMIn, db: Session = Depends(get_db)) -> LLMOut:
-    """保存某一家的设置，并**立即启用它**——这就是"换模型"这个动作。
+    """保存某一家的设置。
 
+    activate=True（默认）= 保存并**立即启用**，就是老"换模型"这个动作；
+    activate=False = 只存这一家填了的字段，不动"当前用哪家"（配置页【保存】走这条，
+                     允许先把 Key/地址填好、稍后再点【设为当前】）。
     api_key 留空 = 不改动已保存的 Key。
     """
-    llm = _check_llm(payload, db)
-
     provider = (payload.provider or "").strip()
+    if provider not in config.LLM_PRESETS:
+        raise HTTPException(status_code=400, detail=f"未知的模型供应商：{provider}")
+
     store = _llm_store(db)
-    # 校验全过了才动 store：上面任何一步 raise，这里的改动都还只活在内存里，没落库
-    saved = store.setdefault("providers", {}).setdefault(provider, {})
-    saved["base_url"] = llm.base_url
-    saved["model"] = llm.model
-    if (payload.api_key or "").strip():
-        saved["api_key"] = payload.api_key.strip()
+    if payload.activate:
+        llm = _check_llm(payload, db)  # 校验全过了才动 store：任何一步 raise，改动都只在内存
+        saved = store.setdefault("providers", {}).setdefault(provider, {})
+        saved["base_url"] = llm.base_url
+        saved["model"] = llm.model
+        if (payload.api_key or "").strip():
+            saved["api_key"] = payload.api_key.strip()
+        store["active"] = provider
+    else:
+        # 宽松保存：只覆盖"这次真填了"的字段，留空的不去动已存值；不做完整性校验
+        saved = store.setdefault("providers", {}).setdefault(provider, {})
+        base_url = (payload.base_url or "").strip()
+        if base_url:
+            if not base_url.startswith(("http://", "https://")):
+                raise HTTPException(status_code=400, detail="接口地址要以 http:// 或 https:// 开头")
+            saved["base_url"] = base_url.rstrip("/")
+        if (payload.model or "").strip():
+            saved["model"] = payload.model.strip()
+        if (payload.api_key or "").strip():
+            saved["api_key"] = payload.api_key.strip()
+    _save_llm_store(db, store)
+    return _llm_out(db)
+
+
+@app.put("/api/llm/active", response_model=LLMOut, tags=["模型"])
+def set_active_llm(payload: LLMActiveIn, db: Session = Depends(get_db)) -> LLMOut:
+    """只切换"当前用哪家"，不改任何地址 / 模型名 / Key。
+
+    切换前用 _check_llm 把这家当前生效的配置（页面存的 + 出厂预设 + 环境变量 Key 兜底）
+    真走一遍校验：凑不齐可用配置（比如方舟还没填模型名、某家还没 Key）就拒绝切换，
+    免得把系统一键切到一个跑不通的家、然后满页面报错。
+    """
+    provider = (payload.provider or "").strip()
+    if provider not in config.LLM_PRESETS:
+        raise HTTPException(status_code=400, detail=f"未知的模型供应商：{provider}")
+    _check_llm(LLMIn(provider=provider), db)  # 用纯 provider 触发对"已保存/预设值"的校验
+
+    store = _llm_store(db)
     store["active"] = provider
     _save_llm_store(db, store)
     return _llm_out(db)
@@ -539,31 +590,6 @@ def _quota_json(r: httpx.Response) -> dict:
     if not isinstance(data, dict):
         raise ValueError("余额接口返回格式不认识（接口可能改版了）")
     return data
-
-
-def _quota_deepseek(base_url: str, key: str, model: str = "") -> dict:
-    """DeepSeek 官方余额接口：GET {base_url}/user/balance（api-docs.deepseek.com）。
-
-    第三个参数 model 是分派表统一签名用的（方舟那家要用），这家不看它。
-    """
-    r = httpx.get(
-        base_url.rstrip("/") + "/user/balance",
-        headers={"Authorization": f"Bearer {key}"},
-        timeout=config.QUOTA_TIMEOUT_S,
-    )
-    r.raise_for_status()
-    data = _quota_json(r)
-    info = (data.get("balance_infos") or [{}])[0]
-    amount = _num(info.get("total_balance"))
-    if amount is None:
-        raise ValueError("余额接口返回里没有 total_balance 字段")
-    return {
-        "amount": amount,
-        "currency": info.get("currency") or "CNY",
-        "granted": _num(info.get("granted_balance")),
-        "topped_up": _num(info.get("topped_up_balance")),
-        "is_available": data.get("is_available"),
-    }
 
 
 def _quota_glm(_base_url: str, key: str, model: str = "") -> dict:
@@ -776,8 +802,27 @@ def _quota_note(e: Exception) -> str:
     return f"查询失败：{e.__class__.__name__}"
 
 
-# 按供应商分派到各自的查询函数（键 == config.LLM_PRESETS 的键）
-_QUOTA_FETCH = {"glm": _quota_glm, "deepseek": _quota_deepseek, "custom": _quota_custom}
+def _quota_bailian(_base_url: str, _key: str, _model: str = "") -> dict:
+    """阿里云百炼：OpenAI 兼容端点没有对外开放的余额/额度查询接口。
+
+    如实抛错（best-effort 展示件会翻成人话），绝不编一个数字出来。
+    """
+    raise ValueError("百炼暂未对外开放余额查询接口——免费额度与账单请到百炼控制台查看")
+
+
+def _quota_local(_base_url: str, _key: str, _model: str = "") -> dict:
+    """本地部署：跑在自己机器上，没有"平台额度"这个概念。"""
+    raise ValueError("本地部署不消耗平台额度，用的是你自己机器的算力（无需查余额）")
+
+
+# 按供应商分派到各自的查询函数（键必须覆盖 config.LLM_PRESETS 的每一家，漏一家切过去就报错）
+_QUOTA_FETCH = {
+    "glm": _quota_glm,
+    "bailian": _quota_bailian,
+    "ark": _quota_custom,  # 它内部按 base_url 含 volces.com 走方舟免费额度
+    "local": _quota_local,
+    "custom": _quota_custom,
+}
 
 
 @app.get("/api/llm/quota", response_model=QuotaOut, tags=["模型"])

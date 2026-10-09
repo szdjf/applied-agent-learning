@@ -73,6 +73,7 @@ function renderNav(active) {
   const items = [
     { key: "plan", text: "今日计划", href: "/" },
     { key: "materials", text: "学习素材", href: "/materials" },
+    { key: "providers", text: "模型配置", href: "/providers" },
     { key: "usage", text: "Token 用量", href: "/usage" },
   ];
   box.innerHTML = items

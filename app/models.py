@@ -104,7 +104,7 @@ class LLMUsage(Base):
 
     id = Column(Integer, primary_key=True)
     day = Column(String(10), index=True, nullable=False)  # YYYY-MM-DD
-    provider = Column(String(20), nullable=False, default="")  # glm / deepseek / custom，认不出留空
+    provider = Column(String(20), nullable=False, default="")  # glm / bailian / ark / local / custom，认不出留空
     model = Column(String(80), nullable=False)
     scene = Column(String(20), nullable=False, default="其他")  # 生成计划 / 对话 / 拆解 / 测试
     prompt_tokens = Column(Integer, default=0)

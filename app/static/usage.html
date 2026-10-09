@@ -9,7 +9,7 @@
       rel="stylesheet"
     />
     <!-- ?v= 版本号同 plan.html：改了样式就往上加一位，否则浏览器会用缓存的旧 CSS -->
-    <link href="/static/style.css?v=1.17" rel="stylesheet" />
+    <link href="/static/style.css?v=1.19" rel="stylesheet" />
   </head>
   <body data-bg="usage">
     <div class="container py-4">
@@ -39,8 +39,8 @@
             </div>
             <div class="usage-figure ms-auto text-end">
               <div class="usage-figure-label" id="figModel">—</div>
-              <button class="btn btn-sm btn-outline-secondary mt-1" onclick="location.href='/'">
-                换模型
+              <button class="btn btn-sm btn-outline-secondary mt-1" onclick="location.href='/providers'">
+                配置模型
               </button>
             </div>
           </div>
@@ -101,7 +101,7 @@
       </div>
     </div>
 
-    <script src="/static/api.js?v=1.22"></script>
+    <script src="/static/api.js?v=1.23"></script>
     <script>
       renderNav("usage");
 
@@ -149,7 +149,7 @@
         left.className = "usage-figure-value";
         if (!d.quota_ok) {
           left.textContent = "查不到";
-          hint.textContent = d.quota_note || "余额查不到——回首页点【模型】检查地址 / Key。";
+          hint.textContent = d.quota_note || "余额查不到——去「模型配置」页检查地址 / Key。";
         } else if (d.token_left == null) {
           left.textContent = "不限量";
           left.classList.add("is-ok");

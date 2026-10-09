@@ -45,7 +45,7 @@ class LLMProviderOut(BaseModel):
     api_key **一律不回传**，只回 has_key —— 页面据此决定 Key 输入框的占位文案。
     """
 
-    provider: str  # 代号：glm / deepseek / custom
+    provider: str  # 代号：glm / bailian / ark / local / custom
     label: str  # 中文名，给页面上的切换按钮用
     base_url: str
     model: str
@@ -78,12 +78,22 @@ class LLMIn(BaseModel):
     """保存 / 测试模型设置。
 
     api_key 留空 = 不改动已保存的 Key（因为页面上拿不到 Key，不能要求每次重填）。
+    activate：
+      True（默认）= 保存这一家并**立刻设为当前**（老的"保存并启用"行为，保持兼容）；
+      False = 只把填了的字段存起来，不动"当前用的是哪家"——配置页的【保存】走这条。
     """
 
     provider: str
     base_url: str = ""
     model: str = ""
     api_key: str = ""
+    activate: bool = True
+
+
+class LLMActiveIn(BaseModel):
+    """配置页【设为当前】：只切换启用哪一家，不改任何地址 / 模型名 / Key。"""
+
+    provider: str
 
 
 class LLMTestOut(BaseModel):
@@ -111,7 +121,7 @@ class QuotaOut(BaseModel):
     """
 
     ok: bool  # 是否真的拿到了数字
-    provider: str  # 供应商代号（glm / deepseek / custom）
+    provider: str  # 供应商代号（glm / bailian / ark / local / custom）
     label: str  # 中文名，页面直接显示
     model: str  # 当前模型名
     checked_at: str  # 查询时刻（服务器本地时间，前端原样展示）

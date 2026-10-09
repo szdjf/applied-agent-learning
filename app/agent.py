@@ -312,13 +312,17 @@ def _total_len(mat: Materials, histories: list[str]) -> int:
 # ---------------------------------------------------------------- 调大模型
 
 
-def _llm_payload(model: str, messages: list[dict], json_mode: bool) -> dict:
+def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: str = "") -> dict:
     """组装 chat/completions 请求体（单独成函数，__main__ 里直接测）。
 
     v1.20：思考型模型（deepseek-v4 系）的思考与正文共享 max_tokens，
     4095 全被思考吃掉 → content 为空 → JSON 解析必败（实测 reasoning_tokens=4095）。
     命中 config.LLM_THINKING_OFF 的模型带 thinking=disabled；
     命中 config.LLM_MAX_TOKENS_BY_MODEL 的把预算提到 8192 兜底。
+
+    v1.24：百炼(DashScope)的 Qwen3 系是混合思考模型，长 prompt 下光思考就几十秒 →
+    生成第 2 步超时。它认的是 enable_thinking:false（不是方舟那套 thinking 字段），
+    实测同一条 prompt 21.4s→2.1s。故对命中 LLM_HOST_THINKING_OFF 主机的请求下发该字段。
     """
     payload: dict = {
         "model": model,
@@ -330,6 +334,8 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool) -> dict:
         payload["response_format"] = {"type": "json_object"}
     if any(s in model for s in config.LLM_THINKING_OFF):
         payload["thinking"] = {"type": "disabled"}
+    if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OFF):
+        payload["enable_thinking"] = False  # DashScope 专有：关 Qwen3 思考，实测快 10 倍
     for key, cap in config.LLM_MAX_TOKENS_BY_MODEL.items():
         if key in model:
             payload["max_tokens"] = cap
@@ -351,7 +357,7 @@ def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None
             "或在 .env 里配置 GLM_API_KEY"
         )
 
-    payload = _llm_payload(llm.model, messages, json_mode)
+    payload = _llm_payload(llm.model, messages, json_mode, llm.base_url)
 
     try:
         resp = httpx.post(
@@ -1177,7 +1183,7 @@ def _reverse_pick_candidate(target_day: str) -> Candidate | None:
     )
     algo = p["algo"]
     algo_short = (algo[:20] + "…") if len(algo) > 20 else algo
-    title = f"{REVERSE_PICK_MARK}·{p['name']}｜{p['diff']}｜{algo_short}"
+    title = f"{REVERSE_PICK_MARK}·{p['name']}｜{p['diff']}｜{algo_short}｜{p['url']}"
     reason = f"{REVERSE_PICK_REASON_MARK}：" + "；".join(res["hit_rules"])
     return Candidate(
         title=title,
@@ -1265,15 +1271,20 @@ def _generate_plan_body(
     #              超预算的尾部大任务自然被裁。这样"预留"不用改 validate 的 budget、逻辑天然对。
     #   注：合成任务 src=None 过不了 validate 那道"没有来源就拒"的闸,只能从这儿旁路进去。
     reverse_injected = False
-    has_reverse_task = any(c.direction == "逆向" for c in accepted)
-    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()) and not has_reverse_task:
+
+    def _is_pick_placeholder(c):
+        # 路线/模型生成的"挑一题"占位：它只是"今天做道逆向题"的意思，
+        # 具体做哪道由真·逆向里程碑或下面的自动选题承担，占位本身不该出现在最终计划里。
+        return c.direction == "逆向" and "挑" in c.title and "题" in c.title
+
+    # 无条件剔除"挑一题"占位：不管今天有没有真逆向任务，这条含糊占位都不该留下
+    accepted = [c for c in accepted if not _is_pick_placeholder(c)]
+
+    # 剔除后若已无其它逆向任务，才注入带 站点/难度/加密/地址 的具体选题（避免一天两条逆向抢预算）
+    has_real_reverse = any(c.direction == "逆向" for c in accepted)
+    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()) and not has_real_reverse:
         rc = _reverse_pick_candidate(mat.target_day)
         if rc:
-            # 去掉模型可能一并排进来的那条一次性"挑一题"路线任务（防 validate 之前它就没进 accepted 的边角）
-            accepted = [
-                c for c in accepted
-                if not (c.direction == "逆向" and "挑" in c.title and "题" in c.title)
-            ]
             accepted.insert(0, rc)  # 队首预留,保证选题不被大任务挤掉
             reverse_injected = True
         else:
@@ -1810,7 +1821,14 @@ if __name__ == "__main__":
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], False)
     assert "thinking" not in p and "response_format" not in p, p
     assert p["max_tokens"] == config.LLM_MAX_TOKENS, p
-    print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响")
+    # v1.24：百炼 Qwen3 关思考（enable_thinking:false + 预算 8192），非百炼主机不带该字段
+    p = _llm_payload("qwen3.8-27b", [{"role": "user", "content": "x"}], True,
+                     "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    assert p.get("enable_thinking") is False and p["max_tokens"] == 8192, p
+    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
+                     "https://open.bigmodel.cn/api/paas/v4")
+    assert "enable_thinking" not in p, p
+    print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响；百炼 Qwen3 关思考")
 
     # build_plan_tasks：落盘 src 用 validate 找回的真行号 doc_line，不是模型猜的（v4.20）
     c = Candidate(

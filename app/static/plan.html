@@ -11,20 +11,17 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.17" rel="stylesheet" />
+    <link href="/static/style.css?v=1.19" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
       <div class="glass-card rise d-flex align-items-center flex-wrap topbar mb-3 px-3 py-2">
         <h5 class="brand me-auto">每日学习规划系统</h5>
         <div id="nav"></div>
-        <!-- 顶栏只留真正要动手的两件事：换模型、开讨论。
-             原来这里还挤着一条「剩多少 token · 今日烧了多少」的额度条，
-             它和导航里的「Token 用量」是同一个入口，重复又占地方——已删，
-             要看用量点导航进 /usage 独立页面。 -->
-        <button class="btn btn-sm btn-outline-secondary ms-2" id="modelBtn" onclick="openModel()">
-          模型
-        </button>
+        <!-- 顶栏：模型只是个只读标签（点了跳 /providers 配置页），换模型/填 Key 都在那儿做；
+             对话抽屉按钮照旧。 -->
+        <a class="btn btn-sm btn-outline-secondary ms-2" id="modelBtn" href="/providers"
+           title="去模型配置页">模型</a>
         <button class="btn btn-sm btn-outline-primary ms-2" id="chatToggle" onclick="toggleChat()">
           和 Agent 讨论
         </button>
@@ -119,16 +116,7 @@
           <div class="chat-title">和 Agent 讨论</div>
           <div class="chat-sub">问它排布理由，也能让它帮你改计划、记笔记、答问题</div>
         </div>
-        <!-- 模型下拉：直接在这儿换模型，等于换「全局模型」（三步管线和对话都用同一个）
-             没开抽屉的那一半（左栏【模型】按钮）也是同一个值，切了会一起变 -->
-        <select
-          id="chatModelSel"
-          class="form-select form-select-sm chat-model-sel ms-auto"
-          onchange="switchChatModel(this.value)"
-          aria-label="切换模型"
-          title="切换模型"
-        ></select>
-        <button class="btn btn-sm btn-secondary" onclick="toggleChat(false)">收起</button>
+        <button class="btn btn-sm btn-secondary ms-auto" onclick="toggleChat(false)">收起</button>
       </div>
       <!-- 会话条：建/切/改名/删对话。会话是全局一份，跟当前在看哪一天无关 -->
       <div class="chat-sessionbar">
@@ -214,57 +202,20 @@
       </div>
     </div>
 
-    <!-- 换模型弹窗：三家都走 OpenAI 兼容协议，换的就是 地址 + 模型名 + Key -->
-    <div class="modal fade" id="modelModal" tabindex="-1">
-      <div class="modal-dialog">
-        <div class="modal-content">
-          <div class="modal-header py-2">
-            <h6 class="modal-title">换模型</h6>
-            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-          </div>
-          <div class="modal-body">
-            <div class="btn-group w-100 mb-3" role="group" id="modelTabs"></div>
-            <div class="mb-2">
-              <label class="form-label small mb-1">接口地址（Base URL）</label>
-              <input id="llmBase" class="form-control form-control-sm" placeholder="https://…" />
-            </div>
-            <div class="mb-2">
-              <label class="form-label small mb-1">模型名</label>
-              <input id="llmModel" class="form-control form-control-sm" placeholder="glm-4-flash" />
-            </div>
-            <div class="mb-1">
-              <label class="form-label small mb-1">API Key</label>
-              <input id="llmKey" type="password" class="form-control form-control-sm" />
-            </div>
-            <div class="form-text" id="llmHint"></div>
-          </div>
-          <div class="modal-footer py-2">
-            <button class="btn btn-sm btn-outline-secondary me-auto" onclick="testModel(this)">
-              测试连接
-            </button>
-            <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
-            <button class="btn btn-sm btn-primary" onclick="saveModel()">保存并启用</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <!-- api.js 带 ?v= 和 style.css 同规矩：改了 api.js 就把版本往上加一位，
          否则浏览器拿缓存里的旧 JS，改了像没改 -->
-    <script src="/static/api.js?v=1.22"></script>
+    <script src="/static/api.js?v=1.23"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
       renderNav("plan");
 
       const addModal = () => bootstrap.Modal.getOrCreateInstance("#addModal");
-      const modelModal = () => bootstrap.Modal.getOrCreateInstance("#modelModal");
 
       let day = null; // 当前查看的日期
       let plan = null; // 当前 PlanDetail
       let suggestedHours = 2; // 由 /api/settings 给出的建议时长
       let polling = null;
       let llmInfo = null; // 由 /api/llm 给出的模型设置（不含 Key）
-      let llmPick = null; // 弹窗里正在编辑哪一家
       /* 拆解步骤的展开状态。按**任务名**存而不是行号——插入步骤会让后面的行号整体后移，
          用行号当 key 的话，给上面那条任务拆解完，下面已展开的那条会莫名收起。 */
       const stepsOpen = new Set();
@@ -312,153 +263,25 @@
         sel.innerHTML = list.map((d) => `<option>${d}</option>`).join("");
       }
 
-      // ---------------------------------------------------------- 换模型
+      // ------------------------------------------------ 当前模型（只读；切换去 /providers）
 
       const llmOf = (key) => (llmInfo ? llmInfo.providers.find((p) => p.provider === key) : null);
 
+      /* v1.23 起首页不再就地换模型：填 Key / 切服务商统一收到 /providers 配置页。
+         这里只把"当前用的是哪家 · 哪个模型"显示到顶栏那个只读标签（它是个链接，点了跳配置页）。
+         原来这一带的弹窗编辑（openModel/saveModel/testModel…）和对话栏快捷下拉
+         （loadChatModels/switchChatModel）都随之删掉了。 */
       async function loadModel() {
         try {
           llmInfo = await apiGet("/api/llm");
         } catch (e) {
-          return; // 拿不到就保持默认按钮文案，不阻断页面
+          return; // 拿不到就保持默认文案，不阻断页面
         }
         const cur = llmOf(llmInfo.active);
-        // 顶栏按钮优先显示「常用模型」的友好名（比原始 id 好读），对不上才退回原始模型名
-        const hit = (llmInfo.choices || []).find((c) => c.is_active);
-        document.getElementById("modelBtn").textContent = hit
-          ? `模型：${hit.label}`
-          : cur
-          ? `模型：${cur.model}`
-          : "模型";
-        loadChatModels(); // 对话抽屉顶部那个下拉也跟着这家走
-      }
-
-      function drawModelTabs() {
-        document.getElementById("modelTabs").innerHTML = llmInfo.providers
-          .map(
-            (p) =>
-              `<button type="button" class="btn btn-sm ${
-                p.provider === llmPick ? "btn-primary" : "btn-outline-secondary"
-              }" onclick="pickModel('${p.provider}')">${esc(p.label)}</button>`
-          )
-          .join("");
-      }
-
-      /* 切到某一家：字段重新按那一家的已存值填。Key 后端不回传，所以永远留空 */
-      function fillModel() {
-        const p = llmOf(llmPick);
-        const key = document.getElementById("llmKey");
-        document.getElementById("llmBase").value = p ? p.base_url : "";
-        document.getElementById("llmModel").value = p ? p.model : "";
-        key.value = "";
-        key.placeholder = p && p.has_key ? "已保存（留空 = 不改动）" : "sk-…";
-        document.getElementById("llmHint").textContent =
-          llmPick === "custom"
-            ? "中转站只要兼容 OpenAI 协议（POST {地址}/chat/completions）就行，地址填到 /v1 那一层。"
-            : "Key 存在本机 data/study.db（已排除出版本库），页面上不回传；.env 里填过的也能继续用。";
-      }
-
-      function openModel() {
-        if (!llmInfo) return;
-        llmPick = llmPick || llmInfo.active;
-        drawModelTabs();
-        fillModel();
-        modelModal().show();
-      }
-
-      function pickModel(key) {
-        llmPick = key;
-        drawModelTabs();
-        fillModel();
-      }
-
-      const modelPayload = () => ({
-        provider: llmPick,
-        base_url: document.getElementById("llmBase").value.trim(),
-        model: document.getElementById("llmModel").value.trim(),
-        api_key: document.getElementById("llmKey").value.trim(),
-      });
-
-      async function saveModel() {
-        try {
-          llmInfo = await apiPut("/api/llm", modelPayload());
-        } catch (e) {
-          return showError(e);
+        const btn = document.getElementById("modelBtn");
+        if (btn) {
+          btn.textContent = cur ? `模型：${cur.label} · ${cur.model || "未填模型名"}` : "模型配置";
         }
-        await loadModel();
-        modelModal().hide();
-        const cur = llmOf(llmInfo.active);
-        showNotice("ok", `已切到「${esc(cur.label)}」的 ${esc(cur.model)}`);
-      }
-
-      async function testModel(btn) {
-        btn.disabled = true;
-        btn.textContent = "测试中…";
-        try {
-          const r = await apiPost("/api/llm/test", modelPayload());
-          showNotice("ok", `连接正常，模型回复：${esc(r.reply)}`);
-        } catch (e) {
-          showNotice("err", `连不上：${esc(e.message)}`);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = "测试连接";
-        }
-      }
-
-      /* 对话抽屉顶部的模型下拉：只列「常用三家」（后端 config.LLM_CHOICES），
-         选一下 = 连服务商带模型一起切——方舟那上百个原始模型名不再往这儿堆。
-         当前用的不在常用三家时（比如在【模型】弹窗里手填过别的），补一条"当前"项兜底。 */
-      function loadChatModels() {
-        const sel = document.getElementById("chatModelSel");
-        if (!sel || !llmInfo) return;
-        const choices = llmInfo.choices || [];
-        const opts = choices.map((c) => {
-          const mark = c.is_active ? " · 当前" : "";
-          const nokey = c.has_key ? "" : "（未配置 Key）";
-          return `<option value="${esc(c.provider)}::${esc(c.model)}">${esc(
-            c.label + nokey + mark
-          )}</option>`;
-        });
-        if (!choices.some((c) => c.is_active)) {
-          const cur = llmOf(llmInfo.active);
-          if (cur && cur.model) {
-            opts.push(
-              `<option value="${esc(llmInfo.active)}::${esc(cur.model)}">${esc(
-                cur.model
-              )} · 当前</option>`
-            );
-          }
-        }
-        sel.innerHTML = opts.length ? opts.join("") : '<option value="">（没有可选项）</option>';
-        const now = [...sel.options].find((o) => o.textContent.includes("· 当前"));
-        if (now) sel.value = now.value;
-      }
-
-      /* 下拉一改 = 换「全局模型」（三步管线和对话用的是同一个）。
-         value 形如 "custom::doubao-seed-2-1-lite-260915"：前半是服务商、后半是模型名，
-         要一起切（DS 和豆包同属方舟、共用一个 Key，切过去不用重填）。
-         地址和 Key 一律传空 —— 后端约定「留空 = 沿用已保存的值」。 */
-      async function switchChatModel(value) {
-        const sel = document.getElementById("chatModelSel");
-        if (!llmInfo || !value || !sel) return;
-        const [provider, model] = String(value).split("::");
-        if (!provider || !model) return;
-        const cur = llmOf(llmInfo.active);
-        if (provider === llmInfo.active && cur && cur.model === model) return; // 没变，别白跑
-
-        sel.disabled = true;
-        try {
-          llmInfo = await apiPut("/api/llm", { provider, base_url: "", model, api_key: "" });
-        } catch (e) {
-          showError(e);
-          loadChatModels(); // 失败 → 把下拉显示拉回当前真实值
-          return;
-        } finally {
-          sel.disabled = false;
-        }
-        await loadModel(); // 顶栏【模型】按钮的文案也跟着变
-        const hit = (llmInfo.choices || []).find((c) => c.is_active);
-        showNotice("ok", `已切到 ${esc(hit ? hit.label : model)}`);
       }
 
       async function load() {

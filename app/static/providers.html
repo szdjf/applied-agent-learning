@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>模型配置 · 每日学习规划系统</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <!-- style.css 是唯一样式源；全站暖色改造后统一起 ?v=1.19 -->
+    <link href="/static/style.css?v=1.19" rel="stylesheet" />
+    <style>
+      /* 本页专属的小样式，不塞进公共 style.css（就这几条，别污染全局） */
+      .prov-card {
+        height: 100%;
+        transition: transform 0.18s ease, box-shadow 0.18s ease;
+      }
+      .prov-card:hover {
+        transform: translateY(-3px);
+        box-shadow: 0 14px 34px rgba(74, 50, 32, 0.26);
+      }
+      /* 当前使用中的那张：陶土橙描边，一眼锁定 */
+      .prov-card.is-current {
+        box-shadow: 0 0 0 2px var(--c-main), var(--shadow);
+      }
+      /* 「当前使用中」徽章：微微歪一下，像手贴上去的小标签 */
+      .prov-badge-current {
+        font-size: 0.72rem;
+        background: linear-gradient(180deg, #ce7248, #c2603e) !important;
+        transform: rotate(-2deg);
+        box-shadow: 0 2px 6px rgba(194, 96, 62, 0.35);
+      }
+      /* 顶部「当前使用」徽章同款陶土橙（Bootstrap 的 text-bg-primary 蓝会跳戏） */
+      #currentText {
+        background: linear-gradient(180deg, #ce7248, #c2603e) !important;
+        color: #fff;
+      }
+      /* 字母瓷砖：每家一个字 + 一个秋色，五张卡排开一眼分清谁是谁 */
+      .prov-mono {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2rem;
+        height: 2rem;
+        margin-right: 0.55rem;
+        border-radius: 10px;
+        color: #fff;
+        font-family: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", KaiTi, serif;
+        font-size: 1.05rem;
+        font-weight: 700;
+        text-shadow: 0 1px 2px rgba(58, 42, 28, 0.25);
+        box-shadow:
+          inset 0 -2px 4px rgba(58, 42, 28, 0.18),
+          0 2px 5px rgba(74, 50, 32, 0.2);
+        transform: rotate(-3deg);
+      }
+      .prov-hint {
+        font-size: 0.78rem;
+        line-height: 1.5;
+      }
+      /* 锁定的接口地址：只读、压一档暖底，一眼看出"这格不用/不能改" */
+      .prov-base-locked {
+        background-color: rgba(255, 250, 240, 0.5) !important;
+        color: var(--ink-soft) !important;
+        border-style: dashed;
+        cursor: default;
+      }
+      .prov-lock {
+        margin-left: 0.3rem;
+        font-size: 0.68rem;
+        font-weight: 600;
+        color: #a84c2c;
+        opacity: 0.85;
+      }
+
+      /* ===== 模型选择器（Kimi K3 设计，暖色沿用全站变量）===== */
+      :root {
+        --font-hand: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", KaiTi, serif;
+        --shadow-soft: 0 8px 30px rgba(59, 47, 39, 0.14);
+      }
+      .btn-fetch-models {
+        border-radius: var(--radius-sm);
+        border: 1px solid rgba(194, 96, 62, 0.45);
+        background: rgba(255, 251, 243, 0.75);
+        color: var(--c-main);
+        font-size: 0.86rem;
+        white-space: nowrap;
+        transition: background 0.18s ease, color 0.18s ease, transform 0.12s ease, box-shadow 0.18s ease;
+      }
+      .btn-fetch-models:hover:not(:disabled) {
+        background: var(--c-main);
+        color: #fff8ef;
+        box-shadow: 0 4px 14px rgba(194, 96, 62, 0.35);
+      }
+      .btn-fetch-models:active:not(:disabled) { transform: scale(0.97); }
+      .btn-fetch-models:disabled { opacity: 0.65; cursor: wait; }
+      .btn-fetch-models.is-open { background: var(--c-main); color: #fff8ef; }
+      .btn-fetch-models .fetch-spin {
+        display: inline-block; width: 0.9em; height: 0.9em;
+        border: 2px solid currentColor; border-top-color: transparent;
+        border-radius: 50%; margin-right: 0.35em; vertical-align: -0.12em;
+        animation: fetch-spin 0.7s linear infinite;
+      }
+      @keyframes fetch-spin { to { transform: rotate(360deg); } }
+      .model-picker {
+        position: fixed; z-index: 1080;
+        width: min(400px, calc(100vw - 24px));
+        max-height: min(480px, calc(100vh - 24px));
+        display: flex; flex-direction: column;
+        background: rgba(255, 251, 243, 0.92);
+        backdrop-filter: blur(18px) saturate(1.25);
+        -webkit-backdrop-filter: blur(18px) saturate(1.25);
+        border: 1px solid rgba(255, 255, 255, 0.7);
+        border-radius: var(--radius);
+        box-shadow: 0 16px 48px rgba(59, 47, 39, 0.28), 0 2px 8px rgba(59, 47, 39, 0.12);
+        overflow: hidden;
+        opacity: 0; transform: translateY(-6px) scale(0.98);
+        transform-origin: top left; pointer-events: none;
+        transition: opacity 0.16s ease, transform 0.16s ease;
+      }
+      .model-picker.is-show { opacity: 1; transform: none; pointer-events: auto; }
+      .mp-head {
+        display: flex; align-items: center; gap: 0.6rem;
+        padding: 0.7rem 0.8rem 0.55rem;
+        border-bottom: 1px solid rgba(138, 118, 99, 0.18);
+      }
+      .mp-search {
+        flex: 1; min-width: 0;
+        border: 1px solid rgba(138, 118, 99, 0.3);
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.7);
+        padding: 0.32rem 0.9rem 0.32rem 2rem;
+        font-size: 0.86rem; color: var(--ink);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 16 16' fill='%237c6b5c'%3E%3Cpath d='M11.7 10.3a5.5 5.5 0 1 0-1.4 1.4l3.3 3.3 1.4-1.4-3.3-3.3zM7 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8z'/%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: 0.75rem center;
+      }
+      .mp-search:focus {
+        outline: none; border-color: var(--c-main);
+        box-shadow: 0 0 0 3px rgba(194, 96, 62, 0.15); background-color: #fff;
+      }
+      .mp-search::placeholder { color: #b3a390; }
+      .mp-lite {
+        display: flex; align-items: center; gap: 0.4rem;
+        font-size: 0.78rem; color: var(--ink-soft);
+        cursor: pointer; user-select: none; white-space: nowrap;
+      }
+      .mp-lite input { position: absolute; opacity: 0; width: 0; height: 0; }
+      .mp-lite .switch {
+        width: 34px; height: 19px; border-radius: 999px;
+        background: rgba(138, 118, 99, 0.35);
+        position: relative; transition: background 0.18s ease; flex: none;
+      }
+      .mp-lite .switch::after {
+        content: ""; position: absolute; top: 2px; left: 2px;
+        width: 15px; height: 15px; border-radius: 50%;
+        background: #fffaf2; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+        transition: transform 0.18s ease;
+      }
+      .mp-lite input:checked + .switch { background: var(--c-review); }
+      .mp-lite input:checked + .switch::after { transform: translateX(15px); }
+      .mp-lite input:focus-visible + .switch { box-shadow: 0 0 0 3px rgba(110, 127, 78, 0.3); }
+      .mp-lite:hover { color: var(--ink); }
+      .mp-list {
+        flex: 1; overflow-y: auto; overscroll-behavior: contain;
+        margin: 0; padding: 0.35rem; list-style: none;
+        scrollbar-width: thin; scrollbar-color: rgba(138, 118, 99, 0.4) transparent;
+      }
+      .mp-list::-webkit-scrollbar { width: 6px; }
+      .mp-list::-webkit-scrollbar-thumb { background: rgba(138, 118, 99, 0.35); border-radius: 3px; }
+      .mp-item {
+        display: flex; align-items: center; gap: 0.55rem;
+        padding: 0.45rem 0.7rem; border-radius: var(--radius-sm);
+        cursor: pointer; font-size: 0.88rem; color: var(--ink);
+        transition: background 0.12s ease;
+      }
+      .mp-item:hover, .mp-item.is-active { background: rgba(194, 96, 62, 0.12); }
+      .mp-item.is-active { box-shadow: inset 0 0 0 1px rgba(194, 96, 62, 0.35); }
+      .mp-item:focus-visible { outline: 2px solid var(--c-main); outline-offset: -2px; }
+      .mp-check { flex: none; width: 1rem; color: var(--c-review); opacity: 0; transition: opacity 0.12s ease; }
+      .mp-item.is-current .mp-check { opacity: 1; }
+      .mp-item.is-current .mp-name { font-weight: 600; }
+      .mp-name {
+        flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 0.82rem;
+      }
+      .mp-item mark { background: rgba(217, 160, 60, 0.35); color: inherit; border-radius: 3px; padding: 0 1px; }
+      .mp-tag {
+        flex: none; font-size: 0.66rem; line-height: 1;
+        padding: 0.22em 0.55em; border-radius: 999px;
+        background: rgba(110, 127, 78, 0.14); color: var(--c-review);
+        border: 1px solid rgba(110, 127, 78, 0.3);
+      }
+      .mp-tag-current { background: rgba(217, 160, 60, 0.16); color: #a4761f; border-color: rgba(217, 160, 60, 0.4); }
+      .mp-state { padding: 2.2rem 1.2rem; text-align: center; color: var(--ink-soft); font-size: 0.85rem; }
+      .mp-state .state-icon { font-size: 1.5rem; display: block; margin-bottom: 0.5rem; }
+      .mp-state .state-title { font-family: var(--font-hand); color: var(--ink); font-size: 1rem; margin-bottom: 0.25rem; }
+      .mp-state .btn-retry {
+        margin-top: 0.8rem; font-size: 0.8rem; border-radius: 999px; padding: 0.25rem 1.1rem;
+        border: 1px solid rgba(194, 96, 62, 0.5); background: transparent; color: var(--c-main);
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+      .mp-state .btn-retry:hover { background: var(--c-main); color: #fff8ef; }
+      .mp-state .mp-mini-spin {
+        display: inline-block; width: 1.1em; height: 1.1em;
+        border: 2px solid rgba(194, 96, 62, 0.35); border-top-color: var(--c-main);
+        border-radius: 50%; animation: fetch-spin 0.7s linear infinite;
+        vertical-align: -0.2em; margin-right: 0.4em;
+      }
+      .mp-foot {
+        padding: 0.4rem 0.9rem; font-size: 0.72rem; color: var(--ink-soft);
+        border-top: 1px solid rgba(138, 118, 99, 0.18);
+        display: flex; justify-content: space-between;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .model-picker, .btn-fetch-models, .mp-item, .mp-lite .switch, .mp-lite .switch::after { transition: none !important; }
+        .fetch-spin, .mp-mini-spin { animation: none !important; }
+      }
+    </style>
+  </head>
+  <body data-bg="materials">
+    <div class="container py-4">
+      <div class="glass-card rise d-flex align-items-center flex-wrap topbar mb-3 px-3 py-2">
+        <h5 class="brand me-auto">每日学习规划系统</h5>
+        <div id="nav"></div>
+        <button class="btn btn-sm btn-outline-secondary ms-2" onclick="load()">刷新</button>
+      </div>
+
+      <!-- 一句话讲清这页是干嘛的 + 安全前提（Key 只存本机后端，不回传浏览器） -->
+      <div class="glass-card rise p-3 mb-3" style="--i: 1">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+          <span class="fw-semibold">当前使用：</span>
+          <span id="currentText" class="badge">加载中…</span>
+          <span class="text-muted small ms-2">
+            换模型 = 选中一家点【设为当前】；生成计划、对话、拆解都跟着这一家走。
+          </span>
+        </div>
+        <div class="text-muted small mt-2">
+          安全提示：API Key 只存在本机 <code>data/study.db</code>（已被 .gitignore 排除），
+          接口只回「有没有配 Key」、永不把 Key 明文回传给浏览器。别把 Key 写进任何 .py 或前端。
+        </div>
+      </div>
+
+      <div id="noticeHost"></div>
+
+      <!-- 每家一张卡片，由 JS 按 /api/llm 渲染 -->
+      <div class="row g-3" id="provGrid"></div>
+
+      <div class="caption text-end mt-3" style="opacity: 0.85">
+        五家都走 OpenAI 兼容协议（POST {地址}/chat/completions），所以"换模型"换的就是 地址 + 模型名 + Key 这三样，调用代码一行不用动。
+      </div>
+    </div>
+
+    <script src="/static/api.js?v=1.23"></script>
+    <script>
+      renderNav("providers");
+
+      let llmInfo = null; // 由 GET /api/llm 给出（providers + active），不含 Key
+
+      // 每家一句针对性提示（方舟的模型名口径、百炼地址、免费档后缀这类"实测坑"写死在这儿）
+      const HINTS = {
+        glm: "免费档模型名必须带 -flash（如 glm-4-flash）；写成 glm-4 是收费档，免费账号会 429 余额不足。",
+        bailian:
+          "阿里云百炼走 OpenAI 兼容端点（地址已带 /compatible-mode/v1）；模型名如 qwen-plus / qwen-max。余额、免费额度请到百炼控制台看。",
+        ark: "火山方舟的「模型名」填控制台里的 Model ID（如 doubao-seed-2-1-lite-…）或接入点 ep-xxxx；前提是账号已在方舟「开通管理」里开通该模型，否则返回 ModelNotOpen。",
+        local:
+          "本地部署默认连本机 Ollama（http://localhost:11434/v1）。无需真 Key，留空会自动用一个占位；要能跑需 Ollama 在运行、且该模型已 pull。",
+        custom: "任意 OpenAI 兼容中转站：地址一般填到 …/v1，模型名按对方文档给的名字填。",
+      };
+
+      // 字母瓷砖：每家一个字 + 一个秋色（都是从壁纸里取出来的暖调）
+      const MONO = {
+        glm: ["智", "#c2603e"],
+        bailian: ["百", "#d9a03c"],
+        ark: ["火", "#b04a3a"],
+        local: ["本", "#6e7f4e"],
+        custom: ["自", "#8a7663"],
+      };
+
+      // 这四家的接口地址是各家官方固定的，锁成只读防误删；
+      // 「自定义（中转站）」不在名单里，保持可填任意地址。
+      const LOCKED_BASE = new Set(["glm", "bailian", "ark", "local"]);
+
+      // 顶部一条轻提示（成功/失败都用它，几秒后自动淡掉）
+      function notice(kind, text) {
+        const host = document.getElementById("noticeHost");
+        const cls = kind === "ok" ? "text-bg-success" : "text-bg-danger";
+        host.innerHTML = `<div class="alert ${cls} py-2 px-3 mb-3" role="alert">${esc(text)}</div>`;
+        setTimeout(() => {
+          if (host.firstChild) host.innerHTML = "";
+        }, 4000);
+      }
+
+      // ---------------------------------------------------------- 读取 + 渲染
+
+      async function load() {
+        try {
+          llmInfo = await apiGet("/api/llm");
+          render();
+        } catch (e) {
+          showError(e);
+        }
+      }
+
+      function render() {
+        const cur = llmInfo.providers.find((p) => p.provider === llmInfo.active);
+        document.getElementById("currentText").textContent = cur
+          ? `${cur.label} · ${cur.model || "（还没填模型名）"}`
+          : llmInfo.active_label;
+
+        document.getElementById("provGrid").innerHTML = llmInfo.providers
+          .map(cardHtml)
+          .join("");
+      }
+
+      function cardHtml(p) {
+        const isCurrent = p.provider === llmInfo.active;
+        const keyHint = p.has_key
+          ? "已保存（留空则不改动）"
+          : p.provider === "local"
+            ? "本地可不填"
+            : "未配置，填这里";
+        const hint = HINTS[p.provider] ? `<div class="prov-hint text-muted mt-2">${esc(HINTS[p.provider])}</div>` : "";
+        const [monoChar, monoColor] = MONO[p.provider] || [p.label[0], "#8a7663"];
+        const locked = LOCKED_BASE.has(p.provider);
+        const baseLabel = locked
+          ? `接口地址（Base URL）<span class="prov-lock">· 已固定</span>`
+          : `接口地址（Base URL）`;
+        const baseInput = `
+              <input id="base_${p.provider}" class="form-control form-control-sm mb-2${locked ? " prov-base-locked" : ""}"
+                     placeholder="https://…" value="${esc(p.base_url)}"
+                     ${locked ? 'readonly title="该服务商地址已固定；如需自定义地址请用「自定义（中转站）」。"' : ""} />`;
+        return `
+        <div class="col-md-6 col-xl-4">
+          <div class="card prov-card rise${isCurrent ? " is-current" : ""}">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <span class="fw-semibold d-flex align-items-center">
+                <span class="prov-mono" style="background:${monoColor}">${esc(monoChar)}</span>
+                ${esc(p.label)}
+              </span>
+              ${isCurrent ? '<span class="badge prov-badge-current">当前使用中</span>' : ""}
+            </div>
+            <div class="card-body">
+              <label class="form-label small mb-1">${baseLabel}</label>
+              ${baseInput}
+
+              <label class="form-label small mb-1">模型名</label>
+              <div class="input-group input-group-sm mb-2">
+                <input id="model_${p.provider}" class="form-control" autocomplete="off"
+                       placeholder="如 glm-4-flash" value="${esc(p.model)}" />
+                <button type="button" class="btn btn-fetch-models" data-provider="${p.provider}"
+                        aria-haspopup="dialog" aria-expanded="false">拉取模型</button>
+              </div>
+
+              <label class="form-label small mb-1">API Key</label>
+              <input id="key_${p.provider}" type="password" class="form-control form-control-sm"
+                     placeholder="${keyHint}" />
+
+              ${hint}
+
+              <div class="d-flex flex-wrap gap-2 mt-3">
+                <button class="btn btn-sm btn-outline-secondary"
+                        onclick="testOne('${p.provider}', this)">测试连接</button>
+                <button class="btn btn-sm btn-outline-primary"
+                        onclick="saveOne('${p.provider}')">保存</button>
+                ${
+                  isCurrent
+                    ? `<button class="btn btn-sm btn-success" disabled>设为当前</button>`
+                    : `<button class="btn btn-sm btn-primary" onclick="activateOne('${p.provider}')">设为当前</button>`
+                }
+              </div>
+            </div>
+          </div>
+        </div>`;
+      }
+
+      // 从卡片里取三个字段；api_key 留空 → 后端自动延用已存的（所以测试/切换也能直接读空串）
+      function formOf(provider) {
+        return {
+          provider: provider,
+          base_url: document.getElementById("base_" + provider).value.trim(),
+          model: document.getElementById("model_" + provider).value.trim(),
+          api_key: document.getElementById("key_" + provider).value.trim(),
+        };
+      }
+
+      // ---------------------------------------------------------- 三个动作
+
+      // 保存：只把填了的字段存起来，不动"当前用哪家"
+      async function saveOne(provider) {
+        try {
+          llmInfo = await apiPut("/api/llm", { ...formOf(provider), activate: false });
+          render();
+          notice("ok", "已保存（没改动当前使用的模型）");
+        } catch (e) {
+          notice("err", e.message);
+        }
+      }
+
+      // 设为当前：保存当前填写 + 校验这家能跑通 + 切过去。凑不齐可用配置会被后端拒
+      async function activateOne(provider) {
+        try {
+          llmInfo = await apiPut("/api/llm", { ...formOf(provider), activate: true });
+          render();
+          notice("ok", "已设为当前模型");
+        } catch (e) {
+          notice("err", e.message);
+        }
+      }
+
+      // 测试：用当前填写的值真发一次请求，确认 地址/模型名/Key 三样能不能通（会烧一点 token）
+      async function testOne(provider, btn) {
+        btn.disabled = true;
+        const old = btn.textContent;
+        btn.textContent = "测试中…";
+        try {
+          const r = await apiPost("/api/llm/test", formOf(provider));
+          notice("ok", `连接正常，模型回复：${r.reply || "（空）"}`);
+        } catch (e) {
+          notice("err", e.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = old;
+        }
+      }
+
+      /* =========================================================
+         模型选择器 ModelPicker —— 原生 JS 单例浮层（Kimi K3 设计）
+         依赖：每张卡片有 #model_<provider> 输入框 + .btn-fetch-models[data-provider]
+         用事件委托，卡片重渲染后依旧可用。
+         ========================================================= */
+      (function () {
+        "use strict";
+        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        const panel = document.createElement("div");
+        panel.className = "model-picker";
+        panel.setAttribute("role", "dialog");
+        panel.setAttribute("aria-label", "选择模型");
+        panel.hidden = true;
+        panel.innerHTML = `
+          <div class="mp-head">
+            <input type="search" class="mp-search" placeholder="搜索模型名…" aria-label="搜索模型名">
+            <label class="mp-lite">
+              <input type="checkbox" class="mp-lite-toggle" aria-label="只看免费与轻量档">
+              <span class="switch" aria-hidden="true"></span>轻量档
+            </label>
+          </div>
+          <ul class="mp-list" role="listbox" aria-label="模型列表"></ul>
+          <div class="mp-foot"><span class="mp-count"></span><span>↑↓ 选择 · Enter 确认 · Esc 关闭</span></div>`;
+        document.body.appendChild(panel);
+        const els = {
+          search: panel.querySelector(".mp-search"),
+          lite: panel.querySelector(".mp-lite-toggle"),
+          list: panel.querySelector(".mp-list"),
+          count: panel.querySelector(".mp-count"),
+          foot: panel.querySelector(".mp-foot"),
+        };
+
+        const state = {
+          provider: null, input: null, btn: null,
+          models: [], current: "", keyword: "", liteOnly: false,
+          activeIdx: -1, loading: false,
+        };
+        const LITE_RE = /(^|[^a-z])(flash|turbo|air|lite|free|mini)([^a-z]|$)/i;
+        const isLite = (n) => LITE_RE.test(n);
+        const esc2 = (s) => String(s).replace(/[&<>"']/g, (c) =>
+          ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        function highlight(name, kw) {
+          const safe = esc2(name);
+          if (!kw) return safe;
+          const i = name.toLowerCase().indexOf(kw.toLowerCase());
+          if (i < 0) return safe;
+          return esc2(name.slice(0, i)) + "<mark>" + esc2(name.slice(i, i + kw.length)) + "</mark>" + esc2(name.slice(i + kw.length));
+        }
+        function visibleModels() {
+          const kw = state.keyword.trim().toLowerCase();
+          let arr = state.models;
+          if (state.liteOnly) arr = arr.filter(isLite);
+          if (kw) arr = arr.filter((m) => m.toLowerCase().includes(kw));
+          return [...arr].sort((a, b) => (b === state.current) - (a === state.current));
+        }
+        function renderState(kind, opts = {}) {
+          els.foot.style.display = kind === "list" ? "" : "none";
+          if (kind === "loading") {
+            els.list.innerHTML = `<li class="mp-state" role="status"><span class="mp-mini-spin" aria-hidden="true"></span>正在向服务商询问可用模型…</li>`;
+            els.count.textContent = "";
+            return;
+          }
+          if (kind === "error") {
+            els.list.innerHTML = `<li class="mp-state"><span class="state-icon" aria-hidden="true">🍂</span>
+              <div class="state-title">${esc2(opts.title || "暂时没有拿到模型清单")}</div>
+              <div>${esc2(opts.detail || "请稍后再试")}</div>
+              <button type="button" class="btn-retry">重新拉取</button></li>`;
+            els.list.querySelector(".btn-retry").addEventListener("click", () => loadModels());
+            return;
+          }
+          if (kind === "empty") {
+            els.list.innerHTML = `<li class="mp-state"><span class="state-icon" aria-hidden="true">🍁</span>
+              <div class="state-title">没有匹配的模型</div>
+              <div>换个关键词，或关掉「轻量档」试试</div></li>`;
+            els.count.textContent = "0 个模型";
+            return;
+          }
+          const arr = visibleModels();
+          if (!arr.length) return renderState("empty");
+          const frag = document.createDocumentFragment();
+          arr.forEach((name, idx) => {
+            const li = document.createElement("li");
+            li.className = "mp-item" + (name === state.current ? " is-current" : "") + (idx === state.activeIdx ? " is-active" : "");
+            li.setAttribute("role", "option");
+            li.setAttribute("aria-selected", name === state.current ? "true" : "false");
+            li.tabIndex = -1;
+            li.dataset.model = name;
+            li.innerHTML = `<svg class="mp-check" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.5 4.5 6.5 12 3 8.5l1.4-1.4 2.1 2.1 5.6-5.7z"/></svg>
+              <span class="mp-name" title="${esc2(name)}">${highlight(name, state.keyword)}</span>
+              ${name === state.current ? '<span class="mp-tag mp-tag-current">当前</span>' : ""}
+              ${isLite(name) ? '<span class="mp-tag">轻量</span>' : ""}`;
+            li.addEventListener("click", () => pick(name));
+            li.addEventListener("mousemove", () => setActive(idx));
+            frag.appendChild(li);
+          });
+          els.list.replaceChildren(frag);
+          els.count.textContent = `${arr.length} / ${state.models.length} 个模型`;
+        }
+        async function loadModels() {
+          if (state.loading) return;
+          state.loading = true;
+          setBtnLoading(true);
+          renderState("loading");
+          try {
+            const resp = await fetch(`/api/llm/models?provider=${encodeURIComponent(state.provider)}`, { headers: { Accept: "application/json" } });
+            if (resp.status === 404) throw { friendly: true, title: "这位服务商不开放模型列表", detail: "它可能不支持 /models 接口，手动填写模型名即可。" };
+            if (resp.status === 401 || resp.status === 403) throw { friendly: true, title: "钥匙似乎不对", detail: "请检查这张卡片的 API Key 是否填写正确。" };
+            if (!resp.ok) throw { friendly: true, title: `服务商回了 ${resp.status}`, detail: "可能是网络抖动，点下方按钮再试一次。" };
+            const data = await resp.json();
+            if (!data || !Array.isArray(data.models)) throw new Error("bad payload");
+            state.models = data.models;
+            state.current = (data.current || state.input.value || "").trim();
+            state.activeIdx = -1;
+            renderState("list");
+            els.search.focus();
+          } catch (err) {
+            console.warn("[ModelPicker]", err);
+            renderState("error", err.friendly ? err : { title: "拉取失败了", detail: "检查 Base URL 与 API Key 后重试。" });
+          } finally {
+            state.loading = false;
+            setBtnLoading(false);
+          }
+        }
+        function setBtnLoading(on) {
+          if (!state.btn) return;
+          state.btn.disabled = on;
+          if (on) {
+            state.btn.dataset.label = state.btn.textContent;
+            state.btn.innerHTML = '<span class="fetch-spin" aria-hidden="true"></span>拉取中…';
+          } else {
+            state.btn.textContent = state.btn.dataset.label || "拉取模型";
+          }
+        }
+        function open(btn) {
+          const provider = btn.dataset.provider;
+          const input = document.getElementById("model_" + provider);
+          if (!input) return;
+          if (state.provider === provider && !panel.hidden) { close(); return; }
+          state.provider = provider; state.input = input; state.btn = btn;
+          state.models = []; state.current = input.value.trim();
+          state.keyword = ""; state.liteOnly = false; state.activeIdx = -1;
+          els.search.value = ""; els.lite.checked = false;
+          const r = input.getBoundingClientRect();
+          panel.hidden = false;
+          panel.style.visibility = "hidden";
+          panel.classList.add("is-show");
+          const pw = panel.offsetWidth, ph = panel.offsetHeight;
+          let left = r.left, top = r.bottom + 6;
+          if (left + pw > window.innerWidth - 12) left = Math.max(12, window.innerWidth - pw - 12);
+          if (top + ph > window.innerHeight - 12) top = Math.max(12, r.top - ph - 6);
+          panel.style.left = left + "px";
+          panel.style.top = top + "px";
+          panel.style.visibility = "";
+          document.querySelectorAll(".btn-fetch-models.is-open").forEach((b) => b.classList.remove("is-open"));
+          btn.classList.add("is-open");
+          btn.setAttribute("aria-expanded", "true");
+          loadModels();
+        }
+        function close() {
+          if (panel.hidden) return;
+          panel.classList.remove("is-show");
+          if (reducedMotion) panel.hidden = true;
+          else setTimeout(() => { panel.hidden = true; }, 160);
+          if (state.btn) {
+            state.btn.classList.remove("is-open");
+            state.btn.setAttribute("aria-expanded", "false");
+            state.btn.focus();
+          }
+          state.provider = null;
+        }
+        function pick(name) {
+          if (state.input) {
+            state.input.value = name;
+            state.input.dispatchEvent(new Event("input", { bubbles: true }));
+            state.input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          close();
+        }
+        let t = null;
+        els.search.addEventListener("input", () => {
+          clearTimeout(t);
+          t = setTimeout(() => { state.keyword = els.search.value; state.activeIdx = -1; renderState("list"); }, 80);
+        });
+        els.lite.addEventListener("change", () => { state.liteOnly = els.lite.checked; state.activeIdx = -1; renderState("list"); });
+        function setActive(idx) {
+          state.activeIdx = idx;
+          panel.querySelectorAll(".mp-item").forEach((li, i) => li.classList.toggle("is-active", i === idx));
+        }
+        function moveActive(delta) {
+          const items = panel.querySelectorAll(".mp-item");
+          if (!items.length) return;
+          let idx = state.activeIdx;
+          idx = idx < 0 ? (delta > 0 ? 0 : items.length - 1) : (idx + delta + items.length) % items.length;
+          setActive(idx);
+          items[idx].scrollIntoView({ block: "nearest" });
+        }
+        panel.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") { e.stopPropagation(); close(); }
+          else if (e.key === "ArrowDown") { e.preventDefault(); moveActive(1); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); moveActive(-1); }
+          else if (e.key === "Enter" && state.activeIdx >= 0) {
+            const items = panel.querySelectorAll(".mp-item");
+            if (items[state.activeIdx]) { e.preventDefault(); pick(items[state.activeIdx].dataset.model); }
+          }
+        });
+        document.addEventListener("click", (e) => {
+          const btn = e.target.closest(".btn-fetch-models");
+          if (btn) { open(btn); return; }
+          if (!panel.hidden && !panel.contains(e.target)) close();
+        });
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !panel.hidden) close(); });
+        window.addEventListener("resize", () => { if (!panel.hidden) close(); });
+        window.addEventListener("scroll", () => { if (!panel.hidden) close(); }, { passive: true });
+      })();
+
+      load();
+    </script>
+  </body>
+</html>
