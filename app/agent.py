@@ -336,6 +336,10 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
         payload["thinking"] = {"type": "disabled"}
     if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OFF):
         payload["enable_thinking"] = False  # DashScope 专有：关 Qwen3 思考，实测快 10 倍
+    if base_url and any(h in base_url for h in config.LLM_HOST_FIXED_TEMP):
+        # v1.25：商汤 kimi-k3 等推理模型只接受 temperature=1，发 0.3 会 HTTP 400
+        # "field Temperature invalid, only 1 is allowed for this model"（实测）。
+        payload["temperature"] = 1.0
     for key, cap in config.LLM_MAX_TOKENS_BY_MODEL.items():
         if key in model:
             payload["max_tokens"] = cap
@@ -1196,6 +1200,28 @@ def _reverse_pick_candidate(target_day: str) -> Candidate | None:
     )
 
 
+def reverse_pick_task(target_day: str) -> mdio.PlanTask | None:
+    """给对话的 reverse.swap 用：算出目标日的新「今日一题」，包成一条待插入的 PlanTask。
+
+    复用 _reverse_pick_candidate（与一键生成同一套标题/时长/理由/mark 口径，绝不分叉），
+    只是把 Candidate 落成能直接写进今日计划的 PlanTask。拿不到候选（题库刷空）返回 None。
+    只构造对象、不碰文件——写盘（删旧插新）在 main 里做。
+    """
+    c = _reverse_pick_candidate(target_day)
+    if c is None:
+        return None
+    return mdio.PlanTask(
+        line=0,
+        checked=False,
+        direction=c.direction,
+        title=c.title,
+        minutes=c.minutes,
+        task_type=c.task_type,
+        reason=c.reason,
+        src=None,
+    )
+
+
 def generate_plan(
     plan_dir: Path,
     mat: Materials,
@@ -1340,7 +1366,8 @@ CHAT_SYSTEM = f"""你是这位学习者的助手。你能看到他的全局设�
 5. 动作参数必须来自材料：note 的 id 只能取【我的想法】里显示的编号；plan 动作的 title 必须是【今天的计划】里真实存在的标题；方向只能填 {DIRECTION_HINT}。对不上就别写动作，在 reply 里说明。
 6. **要 plan.add 之前先扫一遍【今天的计划】**：已经有一条同样标题（哪怕字面略有出入）的任务，就**不要重复加**——要么告诉他"已经有了"，要么用 plan.toggle 去处理那一条。
 7. **只有他明确让你动手时才写动作**。他只是在提问、要资料、问"最新版本"——actions 必须给空数组 []，不要顺手往计划里加任务、不要主动替他记笔记。
-8. **这是连续对话，不是每次从零开始**。【历史对话】里你们已经聊过的要接着用；尤其如果你上一轮话说了一半（比如"以下是……："这种没讲完的），这一轮就接着把它说完，别重新开始、别重复自我介绍、别把已经答过的又答一遍。"""
+8. **这是连续对话，不是每次从零开始**。【历史对话】里你们已经聊过的要接着用；尤其如果你上一轮话说了一半（比如"以下是……："这种没讲完的），这一轮就接着把它说完，别重新开始、别重复自我介绍、别把已经答过的又答一遍。
+9. **这是多步接力，不是一锤定音**。需要确认的危险动作（删除/屏蔽/换题/重排）你提出来等用户点确认；安全的动作系统会当场执行、并把**真实执行结果**回灌给你，你据此决定下一步、或直接收尾给一句人话。已经执行成功的动作**不要再重复提同样的动作**；一轮里能确定的事就一次做完。"""
 
 CHAT_TASK = f"""请回答他的问题，然后输出 JSON（不要多余文字）：
 
@@ -1350,7 +1377,7 @@ CHAT_TASK = f"""请回答他的问题，然后输出 JSON（不要多余文字�
 
 【写 reply 之前先过这四条，违反了整条回复就不合格】
 1. 他问的如果涉及"最新版本 / 现在怎么样 / 上网查一下 / 实时信息"——第一句就说"这个我查不了最新资料，知识可能过时"，然后说你还能帮什么。**绝对不要给出具体版本号、日期、价格这类你会编的数字**。
-2. 你写的动作如果属于删除类（plan.delete / note.delete / setting.plan_dir）——reply 要说"我准备……，你确认一下就执行"，**不要写"已经删了/改好了"**。系统会先让他点确认。
+2. 你写的动作如果属于删除类（plan.delete / note.delete / setting.plan_dir / reverse.block / reverse.swap）——reply 要说"我准备……，你确认一下就执行"，**不要写"已经删了/改好了/换好了"**。系统会先让他点确认。
 3. 拿不准、或者超出你的能力——直接说"这个我帮不上"并说清边界，**不要硬编一个像模像样的答案**。
 4. 他只是在问问题、要信息，**没说要改任何东西**——actions 必须是 `[]`。顺手往计划里加一条"去看某文档"这种动作，属于自作主张，不合格。
 
@@ -1363,11 +1390,17 @@ CHAT_TASK = f"""请回答他的问题，然后输出 JSON（不要多余文字�
 - note.delete      params: {{"id": 3}}
 - setting.plan_dir params: {{"path": "D:\\\\学习路线"}}
 - doc.direction    params: {{"file": "爬虫学习路线.md", "direction": "爬虫"}}
+- reverse.block    params: {{"name": "站点名或网址"}}   ← 用户说某个「逆向每日一题」的站没了/不想再被选到时用；它只往已做台账记一笔屏蔽，绝不删只读题库
+- reverse.swap     params: {{"name": "站点名或网址"}}   ← 用户说某个「每日一题」的站**做过了 / 没了、要换一个**时用：它屏蔽该站 + 把今天计划里的旧每日一题换成题库重算出的下一道，并把新题回给你；比只 block 更贴近"换一个"
+- plan.regenerate  params: {{}}   ← 用户要"重新安排 / 重排 / 重新生成今天的计划"时用；点了确认会带上本次会话的调整要求重排（系统弹确认，别自己用 add/delete 拼）
 
 填动作的注意事项：
 - direction 只能填：{DIRECTION_HINT}
 - 任务只能来自规划文档里已有的条目，不要自己编任务名
 - 对不上就别写这条动作，在 reply 里说清楚为什么
+- 用户说某个「逆向每日一题」的站没了/不想再被选到 → 用 reverse.block（name 填站名），**不要**去 plan.delete 一条今天计划里根本没有的任务
+- 用户说某个「每日一题」的站**做过了 / 要换一个** → 用 reverse.swap（name 填站名），它一步完成"屏蔽 + 换成下一道"；**不要**拆成 block 再去 plan.add 造一条每日一题（每日一题是代码选题，不由你编）
+- 用户说"重新安排 / 重新生成 / 重排今天的计划" → 用 plan.regenerate 动作（系统会弹确认，点了就带这次讨论的调整要求重排），并把调整意图写进 request；**绝不要**用 plan.add / plan.delete 去手动拼、也不要为此删任务
 - reply 里**不要**出现 JSON、不要出现字段名，就是正常说话
 - request 要具体到"排什么/不排什么/时长怎么调"，否则重排时没法执行
 - request 如果要求违背硬约束（比如主线占比低于 50%），你要在 reply 里说明这一点，别硬写"""
@@ -1609,8 +1642,11 @@ ACTION_TYPES = (
     "note.delete",
     "setting.plan_dir",
     "doc.direction",
+    "reverse.block",
+    "reverse.swap",
+    "plan.regenerate",
 )
-DANGER_TYPES = ("plan.delete", "note.delete", "setting.plan_dir")
+DANGER_TYPES = ("plan.delete", "note.delete", "setting.plan_dir", "reverse.block", "reverse.swap", "plan.regenerate")
 
 # 每个动作的必填参数和类型；str 的会 strip，strip 完是空的算不合规
 ACTION_NEEDS: dict[str, dict[str, type]] = {
@@ -1622,6 +1658,9 @@ ACTION_NEEDS: dict[str, dict[str, type]] = {
     "note.delete": {"id": int},
     "setting.plan_dir": {"path": str},
     "doc.direction": {"file": str, "direction": str},
+    "reverse.block": {"name": str},
+    "reverse.swap": {"name": str},
+    "plan.regenerate": {},
 }
 
 # 非必填、原样带下去的字段（越界的值由下游路由兜底）
@@ -1651,6 +1690,12 @@ def action_label(kind: str, params: dict) -> str:
             return f"把规划文档目录改成 {params['path']}"
         if kind == "doc.direction":
             return f"把「{params['file']}」的方向标签改成 {params['direction']}"
+        if kind == "reverse.block":
+            return f"把「{params['name']}」标记为屏蔽，以后每日一题不再选它（只往已做台账记一笔，不动题库）"
+        if kind == "reverse.swap":
+            return f"把「{params['name']}」屏蔽，并在今日计划里就地换成下一道每日一题（只动已做台账和今日计划，不删只读题库）"
+        if kind == "plan.regenerate":
+            return "重新生成今天的计划（带上这次讨论的调整要求）"
     except KeyError:
         pass
     return kind
@@ -1716,7 +1761,36 @@ def parse_actions(data: dict) -> list[dict]:
     return out
 
 
-# ---------------------------------------------------------------- 自测
+def build_observation(done: list[dict], pending: list[dict]) -> str:
+    """把本轮动作的执行结果拼成回灌给模型的观测文本（纯字符串，不碰网络/库）。
+
+    输入：done（已执行的动作视图 dict，含 label/ok/error/detail）、
+         pending（待用户确认的危险动作视图 dict，含 label）。
+    输出：多行文本；超 config.AGENT_OBS_MAX_CHARS 截断加省略号。
+
+    为什么单独成函数：循环的"观测回灌"是这个 agent 的心脏，逻辑必须能脱离网络单测——
+    喂固定的 done/pending，断言输出里出现"已执行 / 执行失败+原因 / 待用户确认 / detail"。
+    """
+    lines: list[str] = []
+    for d in done:
+        label = str(d.get("label") or d.get("type") or "动作")
+        if d.get("ok"):
+            detail = str(d.get("detail") or "").strip()
+            lines.append(f"- 已执行：{label}" + (f" → {detail}" if detail else ""))
+        else:
+            lines.append(f"- 执行失败：{label} → {d.get('error') or '未知原因'}")
+    for p in pending:
+        label = str(p.get("label") or p.get("type") or "动作")
+        lines.append(f"- 待用户确认（你还没执行）：{label}")
+
+    if not lines:
+        text = "（本轮系统没有执行任何动作，也没有待确认动作。如果你只是在回答，就把话说完整；若确实还要动手，请提出下一步动作。）"
+    else:
+        text = "\n".join(lines)
+
+    if len(text) > config.AGENT_OBS_MAX_CHARS:
+        text = text[: config.AGENT_OBS_MAX_CHARS] + "…"
+    return text
 
 
 if __name__ == "__main__":
@@ -1804,6 +1878,31 @@ if __name__ == "__main__":
     assert parse_actions({}) == [] and parse_actions({"actions": "乱写"}) == []
     print("[ok] parse_actions 异常输入安全退空")
 
+    # reverse.swap：进白名单、name 参数生效、标记危险
+    swap = parse_actions({"actions": [{"type": "reverse.swap", "params": {"name": " 拍拍贷 "}}]})
+    assert len(swap) == 1 and swap[0]["type"] == "reverse.swap", swap
+    assert swap[0]["params"]["name"] == "拍拍贷", swap  # str 参数 strip
+    assert swap[0]["danger"] is True, swap  # 删旧每日一题+写台账 → 危险，需确认
+    assert parse_actions({"actions": [{"type": "reverse.swap", "params": {}}]}) == []  # 缺 name 丢
+    print("[ok] parse_actions reverse.swap 白名单 + strip + 危险标记")
+
+    # build_observation：成功带 detail、失败带原因、待确认单独成行、空输入给提示
+    done = [
+        {"type": "note.add", "label": "记一条想法：xx", "ok": True},
+        {"type": "reverse.swap", "label": "把「拍拍贷」屏蔽…", "ok": True,
+         "detail": "已屏蔽「拍拍贷」，把今日一题换成「今日一题·某站｜中等｜滑块｜http://x」（15 分钟）"},
+        {"type": "plan.delete", "label": "删掉任务「不存在」", "ok": False, "error": "今天的计划里没有这条"},
+    ]
+    pend = [{"type": "plan.delete", "label": "删掉任务「Y」"}]
+    obs = build_observation(done, pend)
+    assert "已执行：记一条想法：xx" in obs, obs
+    assert "今日一题换成「今日一题·某站" in obs, obs  # detail 原文回灌
+    assert "执行失败：删掉任务「不存在」 → 今天的计划里没有这条" in obs, obs
+    assert "待用户确认（你还没执行）：删掉任务「Y」" in obs, obs
+    assert "本轮系统没有执行任何动作" in build_observation([], [])  # 空输入提示
+    assert len(build_observation([{"label": "长" * 2000, "ok": True}], [])) <= config.AGENT_OBS_MAX_CHARS + 1
+    print("[ok] build_observation 成功/失败/待确认/detail/截断")
+
     # 脏 JSON 兜底：围栏 + 前后加话也要能解析出来。
     # 解析不出来会被当成纯文本回复，用户就在聊天框里看到一整段 JSON——实测发生过。
     dirty = '好的，我来回答：\n```json\n{"reply": "查不了", "actions": []}\n```\n以上。'
@@ -1828,7 +1927,13 @@ if __name__ == "__main__":
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
                      "https://open.bigmodel.cn/api/paas/v4")
     assert "enable_thinking" not in p, p
-    print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响；百炼 Qwen3 关思考")
+    # v1.25：商汤 kimi-k3 → temperature 强制 1、预算 8192；别家仍是 0.3
+    p = _llm_payload("kimi-k3", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
+    assert p["temperature"] == 1.0 and p["max_tokens"] == 8192, p
+    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
+                     "https://open.bigmodel.cn/api/paas/v4")
+    assert p["temperature"] == 0.3, p
+    print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响；百炼 Qwen3 关思考；商汤 temperature=1")
 
     # build_plan_tasks：落盘 src 用 validate 找回的真行号 doc_line，不是模型猜的（v4.20）
     c = Candidate(

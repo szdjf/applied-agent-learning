@@ -260,6 +260,42 @@ def record_done(done_path: Path, *, url: str, name: str, algo: str,
     wb.close()
 
 
+def find_catalog_site(catalog_path: Path, query: str) -> dict | None:
+    """在只读题库里按「网址或站名」子串匹配一个站点（大小写不敏感），命中返回该行 dict，否则 None。
+
+    给对话的 reverse.block 动作用：用户/模型只报个站名，这里解析出它的真·网址，
+    好写进已做台账（去重是按网址对齐的）。只读，绝不改题库。
+    """
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+    for row in load_catalog(catalog_path):
+        if q in row["url"].lower() or q in row["name"].lower():
+            return row
+    return None
+
+
+def record_block(done_path: Path, *, url: str, name: str,
+                 difficulty: str = "", algo: str = "") -> None:
+    """往 已做.xlsx 追加一条【屏蔽】行，让该站从此不进每日一题候选（候选=待做−已做）。
+
+    非破坏：绝不删只读题库的行，只在台账记一笔「屏蔽」。备注用【屏蔽】而非【选题】，
+    所以它不会污染回填计数。写前照例查 ~$ 锁文件，Excel 开着就抛 DoneLocked。
+    """
+    import openpyxl
+
+    lock = done_path.parent / f"~${done_path.name}"
+    if lock.exists():
+        raise DoneLocked(f"{done_path.name} 正被 Excel 打开，请先关闭再屏蔽（检测到锁文件 {lock.name}）")
+
+    wb = openpyxl.load_workbook(done_path)
+    ws = wb.active
+    note = f"{algo}【屏蔽】".strip() if algo else "【屏蔽】"
+    ws.append([url, name, difficulty, note, "未做·站点屏蔽", "", ""])
+    wb.save(done_path)
+    wb.close()
+
+
 # ---------------------------------------------------------------- 自测
 
 if __name__ == "__main__":

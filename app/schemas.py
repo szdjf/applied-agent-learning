@@ -380,6 +380,7 @@ class ActionView(BaseModel):
     danger: bool = False
     ok: bool | None = None  # None = 还没执行（等用户确认）
     error: str | None = None
+    detail: str | None = None  # 执行后的补充结果（如 swap 换题后的新每日一题标题），回灌+展示用
 
 
 class ActionRunItem(BaseModel):
@@ -395,6 +396,10 @@ class ActionRunIn(BaseModel):
 
 class ChatActionsOut(BaseModel):
     actions: list[ActionView] = []
+    # 确认后模型再跑一轮收尾带回的结果（向后兼容，都有默认值）：
+    reply: str = ""  # 收尾人话（如 swap 后"已经帮你换成 XX"）
+    request: str = ""  # 收尾轮若还带调整要求
+    pending: list[ActionView] = []  # 收尾轮里模型新提议的、仍需确认的动作
 
 
 class ChatOut(BaseModel):

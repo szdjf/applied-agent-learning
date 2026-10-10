@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 import config
 import httpx
-from app import agent, jobs, mdio
+from app import agent, jobs, mdio, reverse_pick
 from app.database import SessionLocal, get_db, init_db
 from app.models import ChatMessage, ChatSession, DocMeta, LLMUsage, Note, Setting
 from app.schemas import (
@@ -810,6 +810,19 @@ def _quota_bailian(_base_url: str, _key: str, _model: str = "") -> dict:
     raise ValueError("百炼暂未对外开放余额查询接口——免费额度与账单请到百炼控制台查看")
 
 
+def _quota_sensenova(_base_url: str, _key: str, _model: str = "") -> dict:
+    """商汤 SenseNova：实测（2026-10）/v1/usage /balance /credit /quota 及 console /api/* 全 404，
+    chat/completions 的 200 响应头里也没有任何 rate-limit / 剩余积分字段。
+
+    它的"5 小时滚动窗口 + 双积分池（各 60,000/5h、600,000/周）"机制真实存在，但只在登录后的
+    控制台里看得到，没有对 API Key 开放的查询接口。best-effort 展示件：如实抛错，绝不猜数字。
+    """
+    raise ValueError(
+        "商汤 SenseNova 未开放余额/积分查询接口——Token Plan 的剩余积分与 5 小时窗口"
+        "刷新进度请到 platform.sensenova.cn 控制台查看"
+    )
+
+
 def _quota_local(_base_url: str, _key: str, _model: str = "") -> dict:
     """本地部署：跑在自己机器上，没有"平台额度"这个概念。"""
     raise ValueError("本地部署不消耗平台额度，用的是你自己机器的算力（无需查余额）")
@@ -820,6 +833,7 @@ _QUOTA_FETCH = {
     "glm": _quota_glm,
     "bailian": _quota_bailian,
     "ark": _quota_custom,  # 它内部按 base_url 含 volces.com 走方舟免费额度
+    "sensenova": _quota_sensenova,
     "local": _quota_local,
     "custom": _quota_custom,
 }
@@ -1414,7 +1428,7 @@ def toggle_step(
 # ---------------------------------------------------------------- Agent 动作执行
 
 
-def _action_view(a: dict, ok: bool | None = None, error: str | None = None) -> ActionView:
+def _action_view(a: dict, ok: bool | None = None, error: str | None = None, detail: str | None = None) -> ActionView:
     """把 agent.parse_actions 出来的动作转成给页面的视图。"""
     return ActionView(
         type=a["type"],
@@ -1423,6 +1437,7 @@ def _action_view(a: dict, ok: bool | None = None, error: str | None = None) -> A
         danger=bool(a["danger"]),
         ok=ok,
         error=error,
+        detail=detail,
     )
 
 
@@ -1443,6 +1458,7 @@ def _run_action(a: dict, db: Session) -> ActionView:
     kind = a["type"]
     p = a["params"]
     today = date_cls.today().isoformat()
+    detail: str | None = None  # 某些动作（reverse.swap）把执行结果文本带回去，供回灌/展示
     try:
         if kind.startswith("plan.") and jobs.is_running(today):
             # 计划类动作是写 plans md 的，跟生成撞上会互相踩
@@ -1489,25 +1505,163 @@ def _run_action(a: dict, db: Session) -> ActionView:
                     detail=f"方向标签只能是：{'、'.join(config.ALL_DIRECTIONS)}",
                 )
             set_doc_direction(p["file"], DirectionIn(direction=p["direction"]), db)
+        elif kind == "reverse.block":
+            site = reverse_pick.find_catalog_site(config.REVERSE_CATALOG_PATH, p["name"])
+            if site is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"待做题库里没找到「{p['name']}」这个站（可能已被删，或名字/网址对不上）",
+                )
+            try:
+                reverse_pick.record_block(
+                    config.REVERSE_DONE_PATH,
+                    url=site["url"],
+                    name=site["name"],
+                    difficulty=site["diff"],
+                    algo=site["algo"],
+                )
+            except reverse_pick.DoneLocked as e:
+                raise HTTPException(status_code=409, detail=str(e))
+        elif kind == "reverse.swap":
+            detail = _swap_reverse_pick(p["name"], today)
         else:
             raise HTTPException(status_code=400, detail=f"不支持的操作：{kind}")
     except HTTPException as e:
         return _action_view(a, ok=False, error=str(e.detail))
     except (ValidationError, mdio.PlanIOError) as e:
         return _action_view(a, ok=False, error=str(e))
-    return _action_view(a, ok=True)
+    return _action_view(a, ok=True, detail=detail)
 
 
-def _split_actions(actions: list[dict], db: Session) -> tuple[list[ActionView], list[ActionView]]:
-    """安全动作立即执行；危险动作不执行，留作待确认。"""
-    done: list[ActionView] = []
-    pending: list[ActionView] = []
-    for a in actions:
-        if a["danger"]:
-            pending.append(_action_view(a))
+def _swap_reverse_pick(name: str, today: str) -> str:
+    """reverse.swap 的落地：屏蔽该站 + 把今天计划里的旧「每日一题」换成下一道。返回中文结果。
+
+    全程只在用户点确认后由 _run_action 调用（swap 是 danger 动作）。只动已做台账（记【屏蔽】）
+    和今日计划文件，**绝不删只读题库**；题库刷空时如实回"没有可换的新题"，绝不硬造一条。
+    """
+    site = reverse_pick.find_catalog_site(config.REVERSE_CATALOG_PATH, name)
+    if site is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"待做题库里没找到「{name}」这个站（可能已被删，或名字/网址对不上）",
+        )
+    try:
+        reverse_pick.record_block(
+            config.REVERSE_DONE_PATH,
+            url=site["url"],
+            name=site["name"],
+            difficulty=site["diff"],
+            algo=site["algo"],
+        )
+    except reverse_pick.DoneLocked as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    # 今天还没计划文件：屏蔽（台账）照做，但没有可"就地换"的目标——如实说明，下次生成会自动排入新题
+    if mdio.read_plan(today) is None:
+        return (
+            f"已屏蔽「{site['name']}」，但今天还没有计划文件，没法就地换题"
+            "（下次生成计划时会自动排入新的每日一题）"
+        )
+
+    # 移除今天计划里旧的「每日一题」合成任务：行号降序删，避免删一行后行号漂移误删
+    picks = [
+        t for t in mdio.parse_plan(mdio.read_plan(today) or "")
+        if agent.REVERSE_PICK_MARK in t.title
+    ]
+    removed = 0
+    for t in sorted(picks, key=lambda x: x.line, reverse=True):
+        try:
+            mdio.delete_plan_task(today, t.line)
+            removed += 1
+        except mdio.PlanIOError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    # 台账已含新屏蔽 → pick_daily 重算时会把它排除，取下一道
+    new_task = agent.reverse_pick_task(today)
+    if new_task is None:
+        return (
+            f"已屏蔽「{site['name']}」并移除旧每日一题（{removed} 条），但题库里没有可换的新题了——"
+            "请往 待做网站.xlsx 补新站"
+        )
+    try:
+        mdio.append_plan_task(today, new_task)
+    except mdio.PlanIOError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return (
+        f"已屏蔽「{site['name']}」，把今日一题换成「{new_task.title}」"
+        f"（{new_task.minutes} 分钟）"
+    )
+
+
+def _run_agent_loop(
+    messages: list[dict], llm: agent.LLMConfig, db: Session, full_auto: bool = False
+) -> tuple[list[ActionView], list[ActionView], str, str]:
+    """对话的多步 agent loop：模型提议动作→执行→把真实结果回灌→模型接着决定下一步。
+
+    护栏（代码层闸门，不指望模型自觉）：
+      · 分级自主——full_auto=False（弱模型）时危险动作不执行、收进 pending 停下等用户确认；
+        full_auto=True（强模型，判据见 config.agent_full_auto）时危险动作也直接执行、不出 pending。
+      · 迭代/成本上限——最多 max_steps 轮；跨轮累计处理动作数封顶 AGENT_MAX_TOOLCALLS。
+      · 只读边界——写操作仍全走 _run_action→既有路由函数，继承它们的全部校验。
+    纯问答（模型没提动作）一轮即止，不多烧 token。
+
+    返回 (已执行动作, 待确认动作, 最终 reply, 最终 request)。模型报错（AgentError）直接上抛给调用方。
+    """
+    max_steps = config.AGENT_MAX_STEPS_FULL if full_auto else config.AGENT_MAX_STEPS
+    done_all: list[ActionView] = []
+    pending_all: list[ActionView] = []
+    reply = ""
+    request = ""
+    handled = 0  # 跨轮累计处理的动作数（含待确认）
+    work = list(messages)  # 独立副本，别改动调用方传进来的
+    for _step in range(max_steps):
+        reply, request, actions = agent.chat_reply(work, llm)
+        budget = max(config.AGENT_MAX_TOOLCALLS - handled, 0)
+
+        if full_auto:
+            # 强模型：危险动作也直接执行（仍受 budget 成本阀约束），不产生 pending
+            executed = [_run_action(a, db) for a in actions[:budget]]
+            pending_views: list[ActionView] = []
         else:
-            done.append(_run_action(a, db))
-    return done, pending
+            safe = [a for a in actions if not a["danger"]][:budget]
+            danger = [a for a in actions if a["danger"]]
+            executed = [_run_action(a, db) for a in safe]
+            pending_views = [_action_view(a) for a in danger]
+
+        done_all.extend(executed)
+        pending_all.extend(pending_views)
+        handled += len(executed) + len(pending_views)
+
+        # 把真实执行结果回灌给模型（ReAct 的 Observation），供它下一轮判断
+        obs = agent.build_observation(
+            [e.model_dump() for e in executed],
+            [pv.model_dump() for pv in pending_views],
+        )
+        work = work + [
+            {
+                "role": "assistant",
+                "content": json.dumps(
+                    {
+                        "reply": reply,
+                        "actions": [
+                            {"type": a["type"], "params": a["params"]} for a in actions
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+            {"role": "user", "content": f"{config.AGENT_OBS_HEADER}\n{obs}"},
+        ]
+
+        if full_auto:
+            if not actions:       # 这轮没提任何动作 = 模型给的是最终答复
+                break
+        else:
+            if danger:            # 撞到要确认的动作 → 停下等用户点确认，不自动往下
+                break
+            if not safe:          # 本轮没有可执行的安全动作 = 最终答复
+                break
+    return done_all, pending_all, reply, request
 
 
 # ---------------------------------------------------------------- 对话协商
@@ -1557,6 +1711,28 @@ def _trim_chat(db: Session, session_id: int) -> None:
     rows = _chat_log(db, session_id)
     for msg in rows[: max(0, len(rows) - config.CHAT_MESSAGE_KEEP)]:
         db.delete(msg)
+
+
+def _chat_messages(db: Session, session_id: int, question: str, today: str) -> list[dict]:
+    """拼本轮对话的 messages：素材（文档按问题挑）+ 今日计划 + 历史 + 本轮问题。
+
+    post_chat 与 run_chat_actions 的收尾轮共用同一套拼装，保证上下文口径一致。
+    **必须在把本轮新消息落库之前调用**——history 取的是"到此为止"的旧对话，新问题
+    由 build_chat_prompt 单独追加，不会重复计入历史。
+    """
+    plan_dir = _plan_dir(db)
+    note_rows = db.query(Note).order_by(Note.created_at.desc(), Note.id.desc()).all()
+    # 带上编号：模型要能说"改第 3 条想法"，就必须看得到编号
+    mat = agent.collect_materials(
+        plan_dir, [n.content for n in note_rows], [n.id for n in note_rows], target_day=today
+    )
+    # 对话场景：文档按问题挑（点到方向/文件名才给全文，否则只给进度摘要）
+    mat.docs, mat.docs_note = agent.build_chat_docs(question, plan_dir, _directions_map(db, plan_dir))
+    mat.extra_request = agent.merge_requirements(_session_requests(db, session_id))
+    # 文档被筛小后重算历史预算——不然全量文档会把"最近 7 天计划"挤成空
+    agent.trim_history(mat)
+    history = [{"role": m.role, "content": m.content} for m in _chat_log(db, session_id)]
+    return agent.build_chat_prompt(mat, mdio.read_plan(today) or "", history, question)
 
 
 # ---------------------------------------------------------------- 会话管理
@@ -1639,25 +1815,8 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
         raise HTTPException(status_code=400, detail="问题不能为空")
 
     today = date_cls.today().isoformat()
-    plan_dir = _plan_dir(db)
-    note_rows = db.query(Note).order_by(Note.created_at.desc(), Note.id.desc()).all()
-    # 带上编号：模型要能说"改第 3 条想法"，就必须看得到编号
-    mat = agent.collect_materials(
-        plan_dir, [n.content for n in note_rows], [n.id for n in note_rows], target_day=today
-    )
-    # 对话场景：文档按问题挑（点到方向/文件名才给全文，否则只给进度摘要）。
-    # collect_materials 给的是全量，生成管线要全量，对话不要——见 build_chat_docs。
-    mat.docs, mat.docs_note = agent.build_chat_docs(
-        question, plan_dir, _directions_map(db, plan_dir)
-    )
-    mat.extra_request = agent.merge_requirements(_session_requests(db, session_id))
-    # 文档被筛小后重算历史预算——不然 3.2 万字符的全量文档会把"最近 7 天计划"挤成空
-    agent.trim_history(mat)
-
-    history = [{"role": m.role, "content": m.content} for m in _chat_log(db, session_id)]
-    messages = agent.build_chat_prompt(
-        mat, mdio.read_plan(today) or "", history, question
-    )
+    # 上下文拼装必须在落库本轮问题之前——history 取"到此为止"的旧对话，新问题单独追加
+    messages = _chat_messages(db, session_id, question, today)
 
     # 先落用户那句，再调模型——万一模型超时，问题也不会丢
     db.add(ChatMessage(session_id=session_id, day=today, role="user", content=question))
@@ -1667,14 +1826,16 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
     sess.updated_at = datetime.now()
     db.commit()
 
+    # 分级自主：当前启用的是强模型（判据见 config.agent_full_auto）→ 危险动作也直接执行、免确认
+    full_auto = config.agent_full_auto(_llm_active(db))
+    if full_auto:
+        messages[0]["content"] += "\n\n" + config.AGENT_AUTONOMY_NOTE
+
+    # 多步 agent loop：模型提议动作→执行→回灌结果→接着决定；弱模型危险动作停下等确认
     try:
-        with agent.scene("对话"):  # 记账旁路：账上要能分出"对话"这笔
-            reply, request, actions = agent.chat_reply(messages, _llm_config(db))
+        done, pending, reply, request = _run_agent_loop(messages, _llm_config(db), db, full_auto)
     except agent.AgentError as e:
         raise HTTPException(status_code=502, detail=str(e))
-
-    # 安全动作当场执行；危险动作只回给前端，等用户点确认
-    done, pending = _split_actions(actions, db)
 
     db.add(
         ChatMessage(
@@ -1700,11 +1861,46 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
 def run_chat_actions(
     session_id: int, payload: ActionRunIn, db: Session = Depends(get_db)
 ) -> ChatActionsOut:
-    """执行用户在对话里点过确认的动作（只有危险动作会走这里）。
+    """执行用户点确认的危险动作，并让模型再跑一轮收尾（swap 的新题名靠这一步说清）。
 
-    前端回传的 params 不可信，所以照 parse_actions 再过滤一遍白名单和参数类型；
-    动作本身不落库——效果（notes 表 / plans md / doc_meta）才是真源。
+    前端回传的 params 不可信，照 parse_actions 再过滤一遍白名单和参数类型；
+    动作本身不落库——效果（notes 表 / plans md / 已做台账 / doc_meta）才是真源。
+    确认执行后把真实结果回灌给模型续跑一轮：danger 动作已落地，模型据此给出收尾人话，
+    并把换题后的新每日一题报名字（这一步让 reply 是真值，而不是模型提前瞎猜）。
     """
     _load_session(db, session_id)  # 会话被删了就别再动手，直接 404
+    today = date_cls.today().isoformat()
     actions = agent.parse_actions({"actions": [a.model_dump() for a in payload.actions]})
-    return ChatActionsOut(actions=[_run_action(a, db) for a in actions])
+    executed = [_run_action(a, db) for a in actions]  # 用户确认过的危险动作，现在执行
+
+    # 执行完不是终点：回灌真实结果，让模型再跑一轮收尾
+    obs = agent.build_observation([e.model_dump() for e in executed], [])
+    resume_question = (
+        f"{config.AGENT_OBS_HEADER}\n{obs}\n\n"
+        "（上面这些是用户刚点确认、系统已执行的动作。请据此给用户一句收尾，直接说结果——"
+        "尤其 reverse.swap 要把换上的新每日一题报名字；已完成的动作不要重复执行。"
+        "若确实还需要做别的、且需要用户确认的动作再提，否则 actions 给 []。）"
+    )
+    done2: list[ActionView] = []
+    pending2: list[ActionView] = []
+    reply = ""
+    request = ""
+    try:
+        messages = _chat_messages(db, session_id, resume_question, today)
+        done2, pending2, reply, request = _run_agent_loop(messages, _llm_config(db), db)
+    except agent.AgentError:
+        # 收尾轮模型挂了：不动已执行动作的副作用，只是没有收尾人话——如实退化
+        pass
+
+    if reply:
+        db.add(
+            ChatMessage(
+                session_id=session_id, day=today, role="assistant", content=reply, request=request or None
+            )
+        )
+        _trim_chat(db, session_id)
+        db.commit()
+
+    return ChatActionsOut(
+        actions=executed + done2, reply=reply, request=request, pending=pending2
+    )
