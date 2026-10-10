@@ -34,9 +34,10 @@
   --radius: 16px;
   --radius-sm: 10px;
 
-  /* 对话抽屉宽度。含它的媒体查询断点（900 + 360 = 1260）写死在下面，
-     因为 CSS 变量不能出现在媒体查询条件里；改这个值要同步改那个断点。 */
-  --dock-w: 360px;
+  /* 对话抽屉默认宽度（可拖，范围 280–600，见 plan.html setDockWidth）。
+     并排/覆盖切换的断点约 = 主内容舒适宽(~700) + 抽屉宽，默认 420 → 约 1120px；
+     改这个值要同步改下面两处 @media (max-width: 1260px) 的断点（CSS 变量进不了媒体查询条件）。 */
+  --dock-w: 420px;
 
   /* 数字用等宽，位数变化时不会跳 */
   --font-num: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
@@ -167,9 +168,32 @@ body[data-bg="usage"] {
   background: linear-gradient(180deg, var(--c-main), #d9a03c);
 }
 
-/* 顶栏容器：窄屏时允许换行，items 之间留出行距（否则挤成一行会溢出） */
+/* 顶栏容器 + 换行策略（采纳 k3）：宽屏尽量一行——品牌是唯一可牺牲宽度的元素（截断），
+   分段控件与按钮不压缩；实在放不下（手机宽度）才让「导航」整齐独占第二行，而不是随机掉行。 */
 .topbar {
   row-gap: 0.5rem;
+}
+
+.topbar .brand {
+  flex: 1 1 auto;
+  min-width: 0; /* flex 子项默认不肯缩到内容以下，加这句才会触发省略号 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar #nav,
+.topbar .btn {
+  flex: 0 0 auto; /* 导航和按钮不缩、不拆 */
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .topbar #nav {
+    order: 3; /* 换行时导航排到最后、独占整行 */
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
 }
 
 /* 顶栏导航（renderNav 渲染进来）：一个分段控件，当前页高亮。
@@ -296,6 +320,40 @@ body[data-bg="usage"] {
 
 .bg-review {
   background: linear-gradient(90deg, #6e7f4e, #93a664);
+}
+
+/* 签名元素「日晷进度环」：暖金随今日完成度填充，像日晷晷面推进——紧扣"日课/进度"本身。
+   --p 由 render() 写入（完成/总数），@property 注册后 conic 角度可平滑过渡。 */
+@property --p {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.day-dial {
+  --p: 0%;
+  flex: 0 0 auto;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(#d9a03c var(--p), rgba(110, 127, 78, 0.18) 0);
+  box-shadow: inset 0 0 0 2px rgba(110, 127, 78, 0.28); /* 橄榄绿描边，呼应复习色 */
+  transition: --p 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.day-dial .dial-hole {
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--glass); /* 内孔透出磨砂底，形成"环" */
+  font-family: var(--font-num);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
 }
 
 /* ---------------------------------------------------------------- 任务行 */
@@ -885,13 +943,14 @@ code.path {
 
 /* ------------------------------------------------- 页面主体宽度（自适应） */
 
-/* 内容默认收窄到 900px 居中——整行太长不好读。
+/* 内容关抽屉时自适应放宽：上限 1120px 比旧的 900 更充分利用大屏、右侧不再空一大块；
+   用 min(1120px, 94vw) 既封顶保证可读行长，又在窄屏跟着缩、不溢出横向滚动。
    这个宽度以前写在 plan.html 的 style 属性里，挪进样式表有两个原因：
      1) 样式只有一处来源（项目约定）；
      2) 行内样式权重太高，抽屉展开时覆盖不掉它。 */
 .page-wrap {
   --page-pad: 12px; /* 与 Bootstrap 容器的左右内边距一致，关着抽屉时视觉不变 */
-  max-width: 900px;
+  max-width: min(1120px, 94vw);
   padding-left: var(--page-pad);
   padding-right: var(--page-pad);
 }
@@ -906,11 +965,10 @@ body.chat-open .page-wrap {
   margin-right: var(--dock-w);
 }
 
-/* 窄屏放不下并排：抽屉退化成覆盖层，主体回到默认宽度、不再让位 */
-@media (max-width: 1260px) {
+/* 窄屏放不下并排：抽屉退化成覆盖层，主体不再让位、宽度沿用上面的自适应上限 */
+@media (max-width: 1120px) {
   body.chat-open .page-wrap {
     --page-pad: 12px;
-    max-width: 900px;
     margin-right: 0;
   }
 }
@@ -992,15 +1050,16 @@ body.chat-open .chat-dock {
 /* 会话条：下拉选会话 + 新建/改名/删除 */
 .chat-sessionbar {
   display: flex;
+  flex-wrap: wrap; /* 挤不动时换行，而不是叠成一坨 */
   align-items: center;
   gap: 0.35rem;
   padding: 0.55rem 0.9rem;
   border-bottom: 1px solid var(--glass-line);
 }
 
-/* 下拉吃掉剩下的宽度——标题长短不一，给它最多的空间 */
+/* 会话名长短不一，让它独占一整行最稳——三个动作按钮自然落到第二行 */
 .chat-sessionbar select {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0; /* flex 子项默认不肯缩到内容以下，加这句才会跟着抽屉变窄 */
   font-size: 0.78rem;
 }
@@ -1008,6 +1067,37 @@ body.chat-open .chat-dock {
 .chat-sessionbar .btn {
   padding: 0.15rem 0.45rem;
   font-size: 0.74rem;
+}
+
+/* 「新建」= 主操作，陶土橙实心，建立主次（仅限会话条作用域，别误伤顶栏同名按钮） */
+.chat-sessionbar .btn-outline-primary,
+.chat-sessionbar .btn-outline-primary:hover {
+  background: var(--c-main);
+  border-color: var(--c-main);
+  color: #fff;
+}
+
+/* 「⋯」下拉：贴暖色玻璃风，别用 Bootstrap 默认的纯白方框 */
+.chat-sessionbar .dropdown-menu {
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  font-size: 0.78rem;
+}
+
+.chat-sessionbar .dropdown-item {
+  color: var(--ink);
+}
+
+.chat-sessionbar .dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.chat-sessionbar .dropdown-item.text-danger:hover {
+  background: rgba(194, 96, 62, 0.12);
 }
 
 .chat-log {
@@ -1251,10 +1341,107 @@ body.chat-resizing {
   font-variant-numeric: tabular-nums;
 }
 
+/* 明细表：贴暖色玻璃风，去掉 Bootstrap 默认的纯白底 + 灰线（那个"大白框"） */
+.usage-table.table {
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--ink);
+  --bs-table-border-color: transparent;
+}
+
+.usage-table td,
 .usage-table th {
+  border: 0;
+  border-bottom: 1px solid rgba(194, 137, 102, 0.14); /* 淡陶土橙行分隔，像纸纤维不是灰线 */
+  padding: 0.5rem 0.75rem;
+  background: transparent;
+}
+
+.usage-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.usage-table tbody tr {
+  transition: background-color 0.16s ease;
+}
+
+.usage-table tbody tr:hover {
+  background-color: rgba(194, 96, 62, 0.06); /* 只淡橙底、不做位移（表格位移会抖） */
+}
+
+.usage-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: rgba(255, 251, 243, 0.82);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  font-weight: 600;
   color: var(--ink-soft);
-  font-weight: 500;
   white-space: nowrap;
+  border-bottom: 1px solid rgba(194, 137, 102, 0.28);
+}
+
+/* 「用途」彩色小徽标：暖色系内低饱和区分 */
+.usage-tag {
+  display: inline-block;
+  padding: 0.08em 0.55em;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.tag-gen {
+  color: #a84c2c;
+  background: rgba(194, 96, 62, 0.14);
+}
+
+.tag-chat {
+  color: #8a5a12;
+  background: rgba(217, 160, 60, 0.18);
+}
+
+.tag-split {
+  color: #5f5245;
+  background: rgba(138, 118, 99, 0.16);
+}
+
+.tag-test {
+  color: #7d3a24;
+  background: rgba(176, 74, 58, 0.14);
+}
+
+.tag-other {
+  color: #4f5a38;
+  background: rgba(110, 127, 78, 0.16);
+}
+
+/* 花费列弱化（明细页看的是 token 量级，钱是次要信息） */
+.usage-table .cost {
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+}
+
+/* 合计列迷你条：一眼看出哪次调用最重 */
+.usage-mini {
+  display: inline-block;
+  width: 44px;
+  height: 3px;
+  margin-left: 0.5em;
+  border-radius: 2px;
+  background: rgba(194, 137, 102, 0.16);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.usage-mini i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #d98b5f, #c2603e);
 }
 
 .usage-scroll {

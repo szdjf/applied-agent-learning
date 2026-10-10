@@ -9,7 +9,7 @@
       rel="stylesheet"
     />
     <!-- ?v= 版本号同 plan.html：改了样式就往上加一位，否则浏览器会用缓存的旧 CSS -->
-    <link href="/static/style.css?v=1.19" rel="stylesheet" />
+    <link href="/static/style.css?v=1.22" rel="stylesheet" />
   </head>
   <body data-bg="usage">
     <div class="container py-4">
@@ -202,6 +202,11 @@
         box.innerHTML = out.join("");
       }
 
+      const SCENE_TAG = { 生成: "tag-gen", 对话: "tag-chat", 拆解: "tag-split", 测试: "tag-test" };
+      function sceneTag(s) {
+        return `<span class="usage-tag ${SCENE_TAG[s] || "tag-other"}">${esc(s)}</span>`;
+      }
+
       function renderScenes(d) {
         const box = document.getElementById("scenes");
         const rows = d.scenes || [];
@@ -216,9 +221,9 @@
           rows
             .map(
               (r) =>
-                `<tr><td>${esc(r.scene)}</td><td class="text-end">${r.calls}</td>` +
+                `<tr><td>${sceneTag(r.scene)}</td><td class="text-end">${r.calls}</td>` +
                 `<td class="text-end">${fmtTok(r.total_tokens)}</td>` +
-                `<td class="text-end">${money(r.cost, d.currency)}</td></tr>`
+                `<td class="text-end cost">${money(r.cost, d.currency)}</td></tr>`
             )
             .join("") +
           `</tbody></table>`;
@@ -231,15 +236,20 @@
           tb.innerHTML = `<tr><td colspan="5" class="text-muted small">还没有明细。</td></tr>`;
           return;
         }
+        // 合计列迷你条：以本批最大 total 为满格，一眼看出哪次调用最重
+        const max = Math.max(1, ...rows.map((r) => r.total_tokens || 0));
         tb.innerHTML = rows
-          .map(
-            (r) =>
-              `<tr><td>${esc(r.scene)}</td>` +
+          .map((r) => {
+            const pct = Math.round(((r.total_tokens || 0) / max) * 100);
+            return (
+              `<tr><td>${sceneTag(r.scene)}</td>` +
               `<td class="text-end">${r.prompt_tokens.toLocaleString("zh-CN")}</td>` +
               `<td class="text-end">${r.completion_tokens.toLocaleString("zh-CN")}</td>` +
-              `<td class="text-end">${r.total_tokens.toLocaleString("zh-CN")}</td>` +
-              `<td class="text-end">${money(r.cost, d.currency)}</td></tr>`
-          )
+              `<td class="text-end">${r.total_tokens.toLocaleString("zh-CN")}` +
+              `<span class="usage-mini"><i style="width:${pct}%"></i></span></td>` +
+              `<td class="text-end cost">${money(r.cost, d.currency)}</td></tr>`
+            );
+          })
           .join("");
       }
 

@@ -8,8 +8,8 @@
       href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
       rel="stylesheet"
     />
-    <!-- style.css 是唯一样式源；全站暖色改造后统一起 ?v=1.19 -->
-    <link href="/static/style.css?v=1.19" rel="stylesheet" />
+    <!-- style.css 是唯一样式源；全站暖色改造后统一起 ?v=1.20 -->
+    <link href="/static/style.css?v=1.22" rel="stylesheet" />
     <style>
       /* 本页专属的小样式，不塞进公共 style.css（就这几条，别污染全局） */
       .prov-card {
@@ -72,6 +72,27 @@
         font-weight: 600;
         color: #a84c2c;
         opacity: 0.85;
+      }
+
+      /* Key 存没存，一眼可见（省得以为没存又去重粘一遍） */
+      .prov-key-saved {
+        margin-left: 0.35rem;
+        padding: 0.05rem 0.4rem;
+        font-size: 0.66rem;
+        font-weight: 600;
+        border-radius: 999px;
+        color: #57653b;
+        background: rgba(110, 127, 78, 0.16);
+      }
+
+      .prov-key-missing {
+        margin-left: 0.35rem;
+        padding: 0.05rem 0.4rem;
+        font-size: 0.66rem;
+        font-weight: 600;
+        border-radius: 999px;
+        color: #8a7663;
+        background: rgba(138, 118, 99, 0.14);
       }
 
       /* ===== 模型选择器（Kimi K3 设计，暖色沿用全站变量）===== */
@@ -263,6 +284,8 @@
         bailian:
           "阿里云百炼走 OpenAI 兼容端点（地址已带 /compatible-mode/v1）；模型名如 qwen-plus / qwen-max。余额、免费额度请到百炼控制台看。",
         ark: "火山方舟的「模型名」填控制台里的 Model ID（如 doubao-seed-2-1-lite-…）或接入点 ep-xxxx；前提是账号已在方舟「开通管理」里开通该模型，否则返回 ModelNotOpen。",
+        sensenova:
+          "商汤日日新走 OpenAI 兼容（地址 token.sensenova.cn/v1）；模型名必须填具体 id（填 auto 会 404），如 kimi-k3 / sensenova-6.8-flash-lite / glm-5.2。公测走积分制免费，剩余额度与「5 小时窗口」刷新只能在 platform.sensenova.cn 控制台看，暂无余额查询接口。",
         local:
           "本地部署默认连本机 Ollama（http://localhost:11434/v1）。无需真 Key，留空会自动用一个占位；要能跑需 Ollama 在运行、且该模型已 pull。",
         custom: "任意 OpenAI 兼容中转站：地址一般填到 …/v1，模型名按对方文档给的名字填。",
@@ -273,13 +296,14 @@
         glm: ["智", "#c2603e"],
         bailian: ["百", "#d9a03c"],
         ark: ["火", "#b04a3a"],
+        sensenova: ["汤", "#b06a2e"],
         local: ["本", "#6e7f4e"],
         custom: ["自", "#8a7663"],
       };
 
-      // 这四家的接口地址是各家官方固定的，锁成只读防误删；
+      // 这几家的接口地址是各家官方固定的，锁成只读防误删；
       // 「自定义（中转站）」不在名单里，保持可填任意地址。
-      const LOCKED_BASE = new Set(["glm", "bailian", "ark", "local"]);
+      const LOCKED_BASE = new Set(["glm", "bailian", "ark", "sensenova", "local"]);
 
       // 顶部一条轻提示（成功/失败都用它，几秒后自动淡掉）
       function notice(kind, text) {
@@ -320,6 +344,11 @@
           : p.provider === "local"
             ? "本地可不填"
             : "未配置，填这里";
+        const keyBadge = p.provider === "local"
+          ? ""
+          : p.has_key
+            ? '<span class="prov-key-saved">✓ 已保存</span>'
+            : '<span class="prov-key-missing">未配置</span>';
         const hint = HINTS[p.provider] ? `<div class="prov-hint text-muted mt-2">${esc(HINTS[p.provider])}</div>` : "";
         const [monoChar, monoColor] = MONO[p.provider] || [p.label[0], "#8a7663"];
         const locked = LOCKED_BASE.has(p.provider);
@@ -352,9 +381,9 @@
                         aria-haspopup="dialog" aria-expanded="false">拉取模型</button>
               </div>
 
-              <label class="form-label small mb-1">API Key</label>
+              <label class="form-label small mb-1">API Key ${keyBadge}</label>
               <input id="key_${p.provider}" type="password" class="form-control form-control-sm"
-                     placeholder="${keyHint}" />
+                     autocomplete="off" placeholder="${keyHint}" />
 
               ${hint}
 
