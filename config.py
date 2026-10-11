@@ -296,6 +296,9 @@ LLM_THINKING_OFF = ("deepseek-v4", "deepseek-flash", "doubao-seed")  # → 请�
 # （实测同一条 prompt：默认 21.4s / reasoning_tokens=929 → 关掉后 2.1s / reasoning=0）。
 # 这是 DashScope 专有字段，只对 base_url 命中下面主机的请求下发，别发给别家（别家可能 400）。
 LLM_HOST_THINKING_OFF = ("dashscope.aliyuncs.com",)
+# 商汤 SenseNova 全系（kimi-k3 / glm-5.2 / deepseek-* 等）都认 thinking:{type:"disabled"} 这个对象
+# 关思考（实测关后 1~2 秒直出、不空不超时）。按主机统一下发，比逐个塞模型名干净，也不会误发给别家。
+LLM_HOST_THINKING_OBJECT_OFF = ("token.sensenova.cn",)
 # 命中这些主机的请求：temperature 强制 1（商汤 kimi-k3 等推理模型只接受 1，
 # 沿用默认 0.3 会 HTTP 400 "field Temperature invalid, only 1 is allowed"，实测）。
 LLM_HOST_FIXED_TEMP = ("token.sensenova.cn",)

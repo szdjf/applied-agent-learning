@@ -336,6 +336,8 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
         payload["thinking"] = {"type": "disabled"}
     if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OFF):
         payload["enable_thinking"] = False  # DashScope 专有：关 Qwen3 思考，实测快 10 倍
+    if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OBJECT_OFF):
+        payload["thinking"] = {"type": "disabled"}  # 商汤全系按主机关思考（thinking 对象，非 enable_thinking）
     if base_url and any(h in base_url for h in config.LLM_HOST_FIXED_TEMP):
         # v1.25：商汤 kimi-k3 等推理模型只接受 temperature=1，发 0.3 会 HTTP 400
         # "field Temperature invalid, only 1 is allowed for this model"（实测）。
@@ -1927,9 +1929,15 @@ if __name__ == "__main__":
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
                      "https://open.bigmodel.cn/api/paas/v4")
     assert "enable_thinking" not in p, p
-    # v1.25：商汤 kimi-k3 → temperature 强制 1、预算 8192；别家仍是 0.3
+    # v1.25：商汤 kimi-k3 → temperature 强制 1、预算 8192、关思考；别家仍是 0.3
     p = _llm_payload("kimi-k3", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
     assert p["temperature"] == 1.0 and p["max_tokens"] == 8192, p
+    assert p["thinking"] == {"type": "disabled"}, p
+    # 商汤全系按主机关思考：glm-5.2 走商汤也带 thinking；但走别家(智谱)不能带（别家可能 400）
+    p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
+    assert p["thinking"] == {"type": "disabled"} and p["temperature"] == 1.0, p
+    p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://open.bigmodel.cn/api/paas/v4")
+    assert "thinking" not in p, p
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
                      "https://open.bigmodel.cn/api/paas/v4")
     assert p["temperature"] == 0.3, p
