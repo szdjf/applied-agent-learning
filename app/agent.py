@@ -1224,6 +1224,19 @@ def reverse_pick_task(target_day: str) -> mdio.PlanTask | None:
     )
 
 
+def _plan_hours_after_reserve(available_hours: float, pick: "Candidate | None") -> float:
+    """预留自动"今日一题"的分钟数后，剩下给 validate 排其它任务的额度（小时）。
+
+    这是"2h 只排出 15min 选题"那个 bug 的修复点：选题的预算必须**先扣出来**，
+    _fill_budget 才不会贪心把整个额度塞满（比如一条 120min 大任务），否则之后注入 15min
+    选题会把那条大任务挤出预算、又不回填，最后整天只剩选题。pick 为 None 时原样返回。
+    纯计算，好单测。
+    """
+    if pick is None:
+        return available_hours
+    return max(available_hours - pick.minutes / 60.0, 0.0)
+
+
 def generate_plan(
     plan_dir: Path,
     mat: Materials,
@@ -1282,7 +1295,15 @@ def _generate_plan_body(
 
     # 第 4 步：代码闸门（永不失败）
     pool = collect_main_pool(plan_dir, directions)
-    accepted, warnings = validate(plan_dir, raw, available_hours, directions, pool)
+
+    # 先算好自动"今日一题"（确定性、不依赖模型），把它的分钟数从额度里预留出来，再让 validate
+    # 用剩余额度挑塞得下的任务——否则 _fill_budget 贪心塞满整额度，注入选题时会把大任务挤掉又不回填。
+    pick: Candidate | None = None
+    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()):
+        pick = _reverse_pick_candidate(mat.target_day)
+    plan_hours = _plan_hours_after_reserve(available_hours, pick)
+
+    accepted, warnings = validate(plan_dir, raw, plan_hours, directions, pool)
     result.warnings.extend(warnings)
 
     if not accepted:
@@ -1291,12 +1312,11 @@ def _generate_plan_body(
             result.warnings.append("模型给的任务一条都没通过校验（原因见上）")
         result.warnings.append("文档里没有可排的任务，请给规划文档里的任务补上（Nmin）时长标注")
 
-    # 升级 B：逆向"每天一题"自动选题——兜底 + 队首预留。
-    #   兜底：当天已排进别的逆向任务就不再补选题（别一天两条逆向抢预算,也就不会有"被挤掉"警告);
-    #         只有整天 0 条逆向时才注入,兑现"逆向天天有"的日课。
-    #   队首预留：注入时把选题放 accepted 首位。build_plan_tasks 按 rank 排序、同 rank 内
-    #              stable-sort 保 input 顺序 → 选题永远第一个记时,后面的爬虫大任务在剩余预算里排,
-    #              超预算的尾部大任务自然被裁。这样"预留"不用改 validate 的 budget、逻辑天然对。
+    # 升级 B：逆向"每天一题"自动选题——兜底 + 预算预留。
+    #   兜底：当天已排进别的逆向任务就不再补选题（别一天两条逆向抢预算）。
+    #   预算预留：选题的分钟数在 validate 之前就用 _plan_hours_after_reserve 从额度里扣掉了，
+    #             所以 _fill_budget 只会用"剩余额度"排其它任务；这里再把选题插到队首即可，
+    #             不会再出现"塞满 120min 大任务 → 注入选题把它挤掉 → 整天只剩选题"那个 bug。
     #   注：合成任务 src=None 过不了 validate 那道"没有来源就拒"的闸,只能从这儿旁路进去。
     reverse_injected = False
 
@@ -1308,17 +1328,20 @@ def _generate_plan_body(
     # 无条件剔除"挑一题"占位：不管今天有没有真逆向任务，这条含糊占位都不该留下
     accepted = [c for c in accepted if not _is_pick_placeholder(c)]
 
-    # 剔除后若已无其它逆向任务，才注入带 站点/难度/加密/地址 的具体选题（避免一天两条逆向抢预算）
+    # 剔除后若已无其它逆向任务，才注入前面算好的选题（预算已预留，不会再挤掉大任务）
     has_real_reverse = any(c.direction == "逆向" for c in accepted)
-    if config.AUTO_PICK_REVERSE and any(v == "逆向" for v in directions.values()) and not has_real_reverse:
-        rc = _reverse_pick_candidate(mat.target_day)
-        if rc:
-            accepted.insert(0, rc)  # 队首预留,保证选题不被大任务挤掉
-            reverse_injected = True
-        else:
-            result.warnings.append(
-                "逆向自动选题：待做表没有可推的题（可能都刷过了），请往 待做网站.xlsx 补新站"
-            )
+    want_pick = (
+        config.AUTO_PICK_REVERSE
+        and any(v == "逆向" for v in directions.values())
+        and not has_real_reverse
+    )
+    if want_pick and pick:
+        accepted.insert(0, pick)
+        reverse_injected = True
+    elif want_pick:  # 想要选题，但题库没给出来（都刷过了 / 表空）
+        result.warnings.append(
+            "逆向自动选题：待做表没有可推的题（可能都刷过了），请往 待做网站.xlsx 补新站"
+        )
 
     result.tasks = build_plan_tasks(accepted, available_hours)
 
@@ -1957,6 +1980,29 @@ if __name__ == "__main__":
     )
     assert build_plan_tasks([c2], 2.0)[0].src is None, "复习任务 src 应保持 null"
     print("[ok] build_plan_tasks src 用找回的真行号，复习 null 不受影响")
+
+    # 排程 bug 修复：预留今日一题额度（"2h 只排出 15min 选题"）
+    pk = Candidate(title="今日一题·x", direction="逆向", minutes=15, src=None)
+    assert abs(_plan_hours_after_reserve(2.0, pk) - (2.0 - 15 / 60)) < 1e-9, _plan_hours_after_reserve(2.0, pk)
+    assert _plan_hours_after_reserve(2.0, None) == 2.0
+    print("[ok] _plan_hours_after_reserve 预留选题分钟 / 无选题原样")
+
+    # 修复后：2h + 池里 120/90min 大任务 + 15min 选题 → 选题 + 塞得下的任务，不该只剩选题
+    pool_bug = [
+        Candidate(title="W120", direction="爬虫", minutes=120, src="a.md:1"),
+        Candidate(title="W90", direction="爬虫", minutes=90, src="a.md:2"),
+    ]
+    reserved = int(round(_plan_hours_after_reserve(2.0, pk) * 60))       # 105
+    filled = _fill_budget([], reserved, pool_bug, [])                    # 只塞得下 W90
+    fixed_tasks = build_plan_tasks([pk] + filled, 2.0)
+    fixed_min = sum(t.minutes for t in fixed_tasks)
+    assert any(REVERSE_PICK_MARK in t.title for t in fixed_tasks), fixed_tasks
+    assert fixed_min >= 90, f"修复后应排出选题+大任务，实际 {[(t.title, t.minutes) for t in fixed_tasks]}"
+    # 反向对照：不预留（旧逻辑）→ _fill_budget 塞满 120 大任务 → 注入选题把它挤掉 → 只剩选题
+    old_filled = _fill_budget([], 120, pool_bug, [])                     # 塞进 W120
+    old_tasks = build_plan_tasks([pk] + old_filled, 2.0)
+    assert sum(t.minutes for t in old_tasks) == 15, "旧逻辑应只剩 15min 选题（证明这测试确实抓到了 bug）"
+    print("[ok] 排程 bug 修复：2h 排出 %dmin（选题+塞得下的任务），旧逻辑只剩 15min" % fixed_min)
 
     # 想法带编号：对话场景模型要能看到 id
     mat_ids = collect_materials(config.DEFAULT_PLAN_DIR, ["第一条", "第二条"], [7, 9])
