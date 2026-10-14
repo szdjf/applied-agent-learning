@@ -1140,6 +1140,44 @@ body.chat-open .chat-dock {
 
 .chat-msg.assistant {
   align-self: flex-start;
+  white-space: normal; /* 助手回复走 markdown 渲染，换行交给块元素，不再靠 pre-wrap */
+}
+
+/* 助手回复里的 markdown 元素 */
+.chat-msg .md-line { margin: 0; }
+.chat-msg .md-gap { height: 0.5em; }
+.chat-msg .md-h { font-weight: 700; margin: 0.4em 0 0.15em; }
+.chat-msg strong { font-weight: 700; }
+.chat-msg em { font-style: italic; }
+.chat-msg ul,
+.chat-msg ol { margin: 0.35em 0; padding-left: 1.4em; }
+.chat-msg li { margin: 0.12em 0; }
+.chat-msg .md-ic {
+  background: rgba(59, 47, 39, 0.08);
+  border-radius: 5px;
+  padding: 0.06em 0.35em;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.92em;
+}
+.chat-msg .md-code {
+  background: rgba(59, 47, 39, 0.06);
+  border: 1px solid var(--glass-line);
+  border-radius: 8px;
+  padding: 0.5rem 0.6rem;
+  margin: 0.4rem 0;
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+.chat-msg .md-code code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.chat-msg a {
+  color: var(--c-main);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 
 .chat-msg.thinking {

@@ -11,7 +11,7 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.29" rel="stylesheet" />
+    <link href="/static/style.css?v=1.30" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
@@ -917,12 +917,53 @@
         }
       }
 
-      /* 一条消息气泡。用 textContent 而不是 innerHTML——模型返回的文本里
-         可能带标签，塞进 innerHTML 就是 XSS 口子。 */
+      /* 安全 markdown：先整体转义（防 XSS），再把常见语法换成标签。够聊天回复用：
+         代码块 / 行内码 / 粗体 / 斜体 / 链接 / 无序·有序列表 / 小标题 / 空行。 */
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      }
+      function mdInline(s) {
+        s = s.replace(/`([^`]+)`/g, '<code class="md-ic">$1</code>');
+        s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        return s;
+      }
+      function renderMarkdown(text) {
+        const lines = escapeHtml(text || "").split("\n");
+        let html = "", inCode = false, codeBuf = [], listType = null, listBuf = [];
+        const flushList = () => {
+          if (listType) { html += `<${listType}>` + listBuf.map((i) => `<li>${i}</li>`).join("") + `</${listType}>`; listBuf = []; listType = null; }
+        };
+        for (const raw of lines) {
+          if (raw.trim().startsWith("```")) {
+            if (inCode) { html += `<pre class="md-code"><code>${codeBuf.join("\n")}</code></pre>`; codeBuf = []; inCode = false; }
+            else { flushList(); inCode = true; }
+            continue;
+          }
+          if (inCode) { codeBuf.push(raw); continue; }
+          const ul = raw.match(/^\s*[-*+]\s+(.*)$/);
+          const ol = raw.match(/^\s*\d+[.)]\s+(.*)$/);
+          const h = raw.match(/^\s*#{1,6}\s+(.*)$/);
+          if (ul) { if (listType && listType !== "ul") flushList(); listType = "ul"; listBuf.push(mdInline(ul[1])); continue; }
+          if (ol) { if (listType && listType !== "ol") flushList(); listType = "ol"; listBuf.push(mdInline(ol[1])); continue; }
+          flushList();
+          if (h) { html += `<div class="md-h">${mdInline(h[1])}</div>`; continue; }
+          if (raw.trim() === "") { html += `<div class="md-gap"></div>`; continue; }
+          html += `<div class="md-line">${mdInline(raw)}</div>`;
+        }
+        if (inCode) html += `<pre class="md-code"><code>${codeBuf.join("\n")}</code></pre>`;
+        flushList();
+        return html;
+      }
+
+      /* 一条消息气泡。助手回复渲染 markdown（renderMarkdown 内部先转义，安全）；
+         用户/思考/错误气泡仍用 textContent，绝不把用户输入当 HTML。 */
       function chatMsgEl(role, text, request) {
         const box = document.createElement("div");
         box.className = `chat-msg ${role}`;
-        box.textContent = text;
+        if (role === "assistant") box.innerHTML = renderMarkdown(text);
+        else box.textContent = text;
         if (request) {
           const tag = document.createElement("div");
           tag.className = "chat-req";
