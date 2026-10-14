@@ -9,7 +9,7 @@
       rel="stylesheet"
     />
     <!-- ?v= 版本号同 plan.html：改了样式就往上加一位，否则浏览器会用缓存的旧 CSS -->
-    <link href="/static/style.css?v=1.22" rel="stylesheet" />
+    <link href="/static/style.css?v=1.23" rel="stylesheet" />
   </head>
   <body data-bg="usage">
     <div class="container py-4">
@@ -192,10 +192,15 @@
           const key = ymd(dt);
           const v = map.get(key) || 0;
           const h = v > 0 ? Math.max(3, Math.round((v / max) * 100)) : 2;
-          const cls = key === today ? "usage-bar is-today" : "usage-bar";
+          const isToday = key === today;
+          const cls = isToday ? "usage-bar is-today" : "usage-bar";
+          // 气泡内容交给 data-tip（CSS 渲染）：替掉浏览器原生 title 的慢灰框。
+          const tip = v > 0
+            ? `${key} · ${v.toLocaleString("zh-CN")} token${isToday ? " · 今天" : ""}`
+            : `${key} · 无调用`;
           out.push(
-            `<div class="usage-bar-col" title="${key}：${v.toLocaleString("zh-CN")} token">` +
-              `<div class="${cls}" style="height:${h}%"></div>` +
+            `<div class="usage-bar-col">` +
+              `<div class="${cls}" style="height:${h}%" data-tip="${tip}"></div>` +
               `<div class="usage-bar-label">${key.slice(5)}</div></div>`
           );
         }

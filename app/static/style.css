@@ -1318,10 +1318,12 @@ body.chat-resizing {
 }
 
 .usage-bar {
+  position: relative; /* 供 hover 气泡 ::after / ::before 锚定 */
   width: 100%;
   min-height: 2px;
   background: linear-gradient(180deg, #93a664, #6e7f4e);
   border-radius: 3px 3px 0 0;
+  transition: transform 0.18s ease, filter 0.18s ease;
 }
 
 .usage-bar.is-today {
@@ -1333,6 +1335,61 @@ body.chat-resizing {
   font-size: 0.65rem;
   color: var(--ink-soft);
   white-space: nowrap;
+}
+
+/* 柱状图 hover 气泡：替掉浏览器原生 title 的慢灰框，跟随柱顶弹出。
+   暖色口径——深暖棕渐变底 + 奶油字 + 陶土棕指针；reveal 带一点松弛的过冲和回正。 */
+.usage-bar::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translate(-50%, 7px) scale(0.9) rotate(-2.5deg);
+  transform-origin: bottom center;
+  padding: 0.32rem 0.6rem;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #4c3a2c, #3a2c22);
+  color: #f6ede0;
+  font-size: 0.72rem;
+  line-height: 1.15;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 16px rgba(58, 44, 34, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.22s cubic-bezier(0.34, 1.5, 0.64, 1);
+  z-index: 20;
+}
+
+.usage-bar::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 4px);
+  width: 8px;
+  height: 8px;
+  background: #3f3025;
+  border-radius: 2px;
+  transform: translateX(-50%) rotate(45deg) scale(0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.22s cubic-bezier(0.34, 1.5, 0.64, 1);
+  z-index: 20;
+}
+
+.usage-bar-col:hover .usage-bar::after {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1) rotate(0deg);
+}
+
+.usage-bar-col:hover .usage-bar::before {
+  opacity: 1;
+  transform: translateX(-50%) rotate(45deg) scale(1);
+}
+
+.usage-bar-col:hover .usage-bar {
+  transform: translateY(-3px);
+  filter: brightness(1.09) saturate(1.08);
 }
 
 .usage-table {
