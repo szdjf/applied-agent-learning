@@ -1584,6 +1584,32 @@ body.chat-resizing {
   border-bottom-right-radius: 12px;
 }
 
+/* 明细滚动区：把又宽又方、带箭头方块的原生滚动条换成细、圆、暖色的，别戳破卡片圆角 */
+.usage-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(194, 96, 62, 0.35) transparent;
+}
+.usage-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+.usage-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.usage-scroll::-webkit-scrollbar-thumb {
+  background: rgba(194, 96, 62, 0.32);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+.usage-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(194, 96, 62, 0.5);
+  background-clip: padding-box;
+}
+.usage-scroll::-webkit-scrollbar-button {
+  display: none;
+  height: 0;
+}
+
 /* 「用途」彩色小徽标：暖色系内低饱和区分 */
 .usage-tag {
   display: inline-block;
