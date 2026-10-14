@@ -1016,6 +1016,8 @@
           chatHasRequest = data.messages.some((m) => m.request);
           renderChat(data.messages);
           renderActions(data.actions, data.pending); // 挂在这轮回复下面
+          // 对话里直接执行了改计划的动作（plan.* / swap）→ 重拉左侧计划，省得手动刷新网页
+          if (data.actions.some((a) => a.type.startsWith("plan.") || a.type === "reverse.swap")) await load();
           await loadSessions(); // 第一句会顺手把标题定下来，重拉一次让下拉同步
         } catch (e) {
           thinking.remove();
