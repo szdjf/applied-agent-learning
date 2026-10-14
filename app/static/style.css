@@ -1672,4 +1672,6 @@ body.chat-resizing {
 .usage-scroll {
   max-height: 360px;
   overflow-y: auto;
+  padding-top: 0;    /* 关键：去掉顶部 padding，否则 sticky 表头会粘在 padding 之下，行滚到那 16px 带里露出来卡在缝中 */
+  margin-top: 14px;  /* 缝隙挪到滚动区外面（露卡片底色），永远空、不会有表格内容钻进来 */
 }
