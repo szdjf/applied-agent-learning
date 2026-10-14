@@ -1524,6 +1524,11 @@ def _run_action(a: dict, db: Session) -> ActionView:
                 raise HTTPException(status_code=409, detail=str(e))
         elif kind == "reverse.swap":
             detail = _swap_reverse_pick(p["name"], today)
+        elif kind == "plan.regenerate":
+            # 重排的唯一起点是前端 generate(true)：它带 session_id 起异步 job、
+            # 让后端读取本次会话的调整要求，并自带轮询刷新。后端这里只回执"已受理"，
+            # 既不与确认卡片路径两处起 job，又让全自动下模型不会收到"不支持"的失败观测。
+            detail = "重排已受理，正在按本次讨论的调整重新生成今日计划"
         else:
             raise HTTPException(status_code=400, detail=f"不支持的操作：{kind}")
     except HTTPException as e:
