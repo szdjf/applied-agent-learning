@@ -298,15 +298,19 @@ class TaskIn(BaseModel):
 
 class ToggleIn(BaseModel):
     checked: bool
+    # 是否触发回写学习路线.md。默认 True（手动勾/取消任务即回写，旧行为不变）；
+    # 步骤联动自动勾父任务时传 False：只更新勾选与进度，回写交给用户显式确认。
+    writeback: bool = True
 
 
 class ToggleResult(BaseModel):
     task: PlanTaskView
     writebacks: list[WritebackView] = []
     plan: PlanDetail
-    # 小步骤全勾完、而父任务还没勾时为 True：前端据此提醒用户"要不要把整条任务也标完成"。
-    # 不再像以前那样静默替用户勾父任务——勾了会触发回写，等于替他做了决定。
-    suggest_done: bool = False
+    # 本次是否因"步骤全勾完"而自动把父任务勾上了（只改勾选+进度，未回写）。
+    auto_checked: bool = False
+    # 父任务已勾、有 src、但还没回写过 → 前端提示"要不要回写学习路线"，由用户点确认。
+    suggest_writeback: bool = False
 
 
 # ---------------------------------------------------------------- 异步生成

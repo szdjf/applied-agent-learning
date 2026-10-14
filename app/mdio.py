@@ -630,6 +630,42 @@ def toggle_plan_step(day: str, line: int, index: int) -> PlanTask:
     raise PlanIOError("这一行已经不是任务了，请刷新页面")
 
 
+def set_all_steps_checked(day: str, line: int, checked: bool) -> None:
+    """把某条任务名下的所有小步骤勾选态统一设为 checked（一次写盘）。
+
+    用途：任务↔步骤双向同步——勾/取消整条任务时，把它名下的步骤一并勾满/清空。
+    只动计划文件，不碰规划文档（步骤不是任务）。行号对不上或该行不是任务 → PlanIOError。
+    """
+    lines = _read_plan_lines(day)
+    if line < 1 or line > len(lines) or not RE_PLAN_TASK.match(lines[line - 1]):
+        raise PlanIOError("文件已被修改，请刷新页面")
+
+    mark = "x" if checked else " "
+    end = line
+    changed = False
+    while end < len(lines) and (
+        lines[end].strip().startswith(">") or RE_PLAN_STEP.match(lines[end])
+    ):
+        sm = RE_PLAN_STEP.match(lines[end])
+        if sm:
+            cur_checked = (sm.group("mark") or "").lower() == "x"
+            if cur_checked != checked:
+                if sm.group("mark") is None:
+                    # 老格式 `  - 文字`（没有方括号）→ 正文前补一个勾选框
+                    pos = sm.start("text")
+                    lines[end] = f"{lines[end][:pos]}[{mark}] {lines[end][pos:]}"
+                else:
+                    # 只替换方括号里那一个字符，缩进和正文原样保留
+                    lines[end] = (
+                        lines[end][: sm.start("mark")] + mark + lines[end][sm.end("mark") :]
+                    )
+                changed = True
+        end += 1
+
+    if changed:
+        _atomic_write(plan_path(day), "\n".join(lines) + "\n")
+
+
 def retag_plan_directions(filename: str, new_dir: str) -> int:
     """把计划里所有 `src` 指向 filename 的任务行，方向标签改成 new_dir。
 

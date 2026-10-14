@@ -547,8 +547,9 @@
         renderTasks();
       }
 
-      /* 勾一条小步骤。后端不再替我们勾父任务了：全勾完时它回一个 suggest_done 标记，
-         这里弹提醒，让用户自己决定要不要把整条任务标完成（勾了会触发回写）。 */
+      /* 勾一条小步骤。后端已做步骤↔任务双向同步：全勾完会自动把父任务勾上（只改勾选+进度，
+         不回写），并回 suggest_writeback 表示"这条有来源、还没回写过"——是否回写学习路线
+         由用户点【回写路线】决定，不静默改规划文档。 */
       async function toggleStep(line, index) {
         if (plan && plan.date_state === "future") {
           showNotice("warn", "未来日期不能勾选");
@@ -558,13 +559,13 @@
         try {
           const res = await apiPatch(`/api/plans/${day}/tasks/${line}/steps/${index}`, {});
           plan = res.plan;
-          render();
-          if (res.suggest_done) {
+          render(); // 任务勾选与进度环随步骤联动即时更新
+          if (res.suggest_writeback) {
             const t = findTask(line);
             showNotice(
               "ok",
-              `「${esc(t ? t.title : "这条任务")}」的小步骤都完成了，要不要把整条任务也标为完成？
-               <button class="btn btn-sm btn-primary ms-2" onclick="doneTask(${line})">标为完成</button>`
+              `「${esc(t ? t.title : "这条任务")}」步骤已全部完成，任务也自动标完成了。要不要把完成状态回写到学习路线？
+               <button class="btn btn-sm btn-primary ms-2" onclick="writebackTask(${line})">回写路线</button>`
             );
           }
         } catch (e) {
@@ -573,9 +574,9 @@
         }
       }
 
-      /* 点了提醒里的【标为完成】：走普通勾选那条接口，后端照常回写规划文档，
+      /* 点【回写路线】：任务已勾，这里只补触发回写（后端 writeback 默认 true）。
          回写结果由 toggle() 里那套提示负责显示。 */
-      function doneTask(line) {
+      function writebackTask(line) {
         document.getElementById("noticeHost").innerHTML = "";
         toggle(line, true);
       }

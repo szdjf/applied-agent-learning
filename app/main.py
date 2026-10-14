@@ -1366,17 +1366,25 @@ def toggle_task(
             task = mdio.toggle_plan_task(date, line)
         except mdio.PlanIOError as e:
             raise HTTPException(status_code=409, detail=str(e))
+        # 任务↔步骤双向同步：勾/取消整条任务时，把它名下的步骤一并勾满/清空
+        if task.steps:
+            mdio.set_all_steps_checked(date, line, task.checked)
+            task = next(
+                (t for t in mdio.parse_plan(mdio.read_plan(date) or "") if t.line == line),
+                task,
+            )
 
     writebacks: list[WritebackView] = []
-    if task.checked and task.src:
-        wb = mdio.writeback(plan_dir, task.src, task.title)
-        writebacks.append(_wb_view(wb))
-    elif not task.checked and current.wb:
-        # 取消勾选：只有这一行带 wb 标记（说明规划文档的完成态是程序盖的）才撤销回写。
-        # 任务名当 hint 一起传：规划文档行号漂移时靠名字找回那一行（同上面的 writeback）
-        writebacks.append(
-            _wb_view(mdio.revert_writeback(plan_dir, current.wb, current.title))
-        )
+    if payload.writeback:
+        if task.checked and task.src:
+            wb = mdio.writeback(plan_dir, task.src, task.title)
+            writebacks.append(_wb_view(wb))
+        elif not task.checked and current.wb:
+            # 取消勾选：只有这一行带 wb 标记（说明规划文档的完成态是程序盖的）才撤销回写。
+            # 任务名当 hint 一起传：规划文档行号漂移时靠名字找回那一行（同上面的 writeback）
+            writebacks.append(
+                _wb_view(mdio.revert_writeback(plan_dir, current.wb, current.title))
+            )
 
     if writebacks:
         # 回写 / 撤销都可能改了这一行（追加或去掉 <!-- wb=... -->），重新读一次拿最新状态
@@ -1397,11 +1405,11 @@ def toggle_step(
 ) -> ToggleResult:
     """勾选 / 取消勾选一条任务的第 index 个小步骤（0-based，按文件里的先后顺序）。
 
-    两个约定：
-      · 全部步骤勾完 → **不自动替用户勾父任务**，只回 suggest_done=True，
-        由前端提醒"要不要把整条任务也标完成"（勾了会触发回写，得他自己点头）；
-      · 取消某一步**不会**反向取消父任务——那会误伤已经写进规划文档的进度。
-    步骤不是任务：只动计划文件，不碰规划文档。
+    步骤↔任务双向同步（只改勾选与进度，绝不自动回写学习路线）：
+      · 步骤全勾完而任务没勾 → 自动把任务勾上（回写仍交给前端确认后单独触发）；
+      · 有步骤没勾完而任务勾了、且这条任务没被程序回写过（无 wb 标记）→ 自动取消任务；
+        若任务带 wb（回写是用户确认过的），就不反勾，避免误伤已写进规划文档的进度。
+    步骤不是任务：只动计划文件本身；回写与否由 suggest_writeback 提示、用户点确认才发生。
     失败时：400 未来日期不能勾 / 409 行号或下标对不上。
     """
     _check_day(date)
@@ -1413,15 +1421,24 @@ def toggle_step(
     except mdio.PlanIOError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
-    # 所有步骤都勾上了、而父任务还没勾 → 只回一个"建议标完成"的标记。
-    # 以前这里直接替用户勾上并回写，等于替他做了决定，用户明确要求改掉。
-    suggest_done = bool(task.steps and all(s.checked for s in task.steps) and not task.checked)
+    auto_checked = False
+    if task.steps:
+        all_done = all(s.checked for s in task.steps)
+        if all_done and not task.checked:
+            task = mdio.toggle_plan_task(date, line)  # 勾上父任务（无回写）
+            auto_checked = True
+        elif not all_done and task.checked and not task.wb:
+            task = mdio.toggle_plan_task(date, line)  # 取消父任务（无回写、无撤销）
+
+    # 任务已勾、有 src、但还没回写过 → 让前端提示"要不要回写学习路线"，由用户点确认。
+    suggest_writeback = bool(task.checked and task.src and not task.wb)
 
     return ToggleResult(
         task=_view(task),
         writebacks=[],
         plan=_plan_detail(date, db),
-        suggest_done=suggest_done,
+        auto_checked=auto_checked,
+        suggest_writeback=suggest_writeback,
     )
 
 
