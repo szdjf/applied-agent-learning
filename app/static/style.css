@@ -1392,6 +1392,130 @@ body.chat-resizing {
   filter: brightness(1.09) saturate(1.08);
 }
 
+/* 趋势卡视图切换（柱图 / 趋势线） */
+.usage-viewtoggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(59, 47, 39, 0.12);
+  border-radius: 999px;
+  background: rgba(59, 47, 39, 0.055);
+}
+.usage-viewtoggle .uv-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease;
+}
+.usage-viewtoggle .uv-btn:hover {
+  color: var(--c-main);
+}
+.usage-viewtoggle .uv-btn.is-active {
+  background: var(--c-main);
+  color: #fff8ef;
+  box-shadow: 0 3px 8px rgba(194, 96, 62, 0.22);
+}
+
+/* 趋势线「暖溪折带」（Kimi K3 主方案，移植进本卡片，与柱图二选一） */
+.token-trend {
+  position: relative;
+}
+.token-trend__canvas {
+  position: relative;
+}
+.token-trend__svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+.tt-area {
+  fill: url(#ttArea);
+}
+.tt-line {
+  fill: none;
+  stroke: var(--c-main);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tt-base {
+  stroke: var(--c-review);
+  stroke-width: 1.2;
+  opacity: 0.5;
+}
+.tt-dot {
+  fill: var(--c-review);
+  stroke: #fffaf1;
+  stroke-width: 1.5;
+}
+.tt-dot.is-zero {
+  fill: #fffaf1;
+  stroke: var(--gold, #d9a03c);
+}
+.tt-dot.is-today {
+  fill: var(--c-main);
+  stroke: var(--gold, #d9a03c);
+}
+.tt-ring {
+  fill: none;
+  stroke: var(--gold, #d9a03c);
+  stroke-width: 1.4;
+  opacity: 0.85;
+}
+.tt-lab {
+  fill: var(--ink-soft);
+  font-size: 9px;
+}
+.tt-lab.is-today {
+  fill: var(--c-main);
+  font-weight: 700;
+}
+.tt-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+.token-trend__status {
+  margin: 0.4rem 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+}
+.token-trend__tip {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  padding: 0.3rem 0.55rem;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #4c3a2c, #3a2c22);
+  color: #f6ede0;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px rgba(58, 44, 34, 0.28);
+  pointer-events: none;
+  z-index: 5;
+}
+.token-trend__tip strong {
+  display: block;
+  font-size: 0.82rem;
+  margin-top: 1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .token-trend__tip {
+    transition: opacity 0.15s ease;
+  }
+  .tt-line,
+  .tt-area {
+    transition: opacity 0.25s ease;
+  }
+}
+
 .usage-table {
   width: 100%;
   font-size: 0.82rem;
