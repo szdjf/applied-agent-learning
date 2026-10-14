@@ -232,7 +232,7 @@ REVIEW_MINUTES = (15, 20)  # 复习任务时长区间
 REVIEW_GAP_DAYS = 3  # 距上次完成隔了几天才算"该复习"（需求 7.4 第 9 条）
 FILL_GAP_MINUTES = 15  # 剩余额度超过这个数就继续补任务（需求 7.4 第 12 条）
 MAX_BREAKDOWN_STEPS = 5  # 一条任务最多拆几步（点标题展开的那种小步骤）
-MAX_STEP_CHARS = 40  # 单条拆解步骤的字数上限，超了截断加省略号
+MAX_STEP_CHARS = 80  # 单条拆解步骤的字数上限，超了才截断加省略号（40 太紧会拦腰砍正常步骤→前端看着"不完整"；80 够写一条完整指令，又仍能挡住把整段话塞成一步）
 
 # 仅用于提示词文案；代码不做周配额校验（见 ENABLE_WEEKLY_QUOTA_CHECK）
 WEEKLY_QUOTA = {
