@@ -115,6 +115,15 @@ body[data-bg="usage"] {
   font-weight: 600;
 }
 
+/* 让 header/footer 的浅色背景条圆角跟卡片外圆角(16px)对齐，
+   否则 Bootstrap 默认 header 内圆角只有 ~5px，会在卡片左上/右上角戳出直角小尖 */
+.card > .card-header:first-child {
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+}
+.card > .card-footer:last-child {
+  border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+}
+
 .card-body {
   padding: 1rem;
 }
@@ -1562,6 +1571,16 @@ body.chat-resizing {
   color: var(--ink-soft);
   white-space: nowrap;
   border-bottom: 1px solid rgba(194, 137, 102, 0.28);
+}
+
+/* 表头别再用生硬的满宽直角横带：把首尾单元格四角圆到 --radius-sm，整条表头读作圆角浮起条 */
+.usage-table thead th:first-child {
+  border-top-left-radius: var(--radius-sm);
+  border-bottom-left-radius: var(--radius-sm);
+}
+.usage-table thead th:last-child {
+  border-top-right-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
 }
 
 /* 「用途」彩色小徽标：暖色系内低饱和区分 */
