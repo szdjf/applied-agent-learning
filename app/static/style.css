@@ -1562,7 +1562,7 @@ body.chat-resizing {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: rgba(255, 251, 243, 0.82);
+  background: rgba(255, 251, 243, 0.92); /* 更实：滚动内容不透进圆角 */
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   font-size: 0.7rem;
@@ -1571,16 +1571,17 @@ body.chat-resizing {
   color: var(--ink-soft);
   white-space: nowrap;
   border-bottom: 1px solid rgba(194, 137, 102, 0.28);
+  box-shadow: 0 5px 12px rgba(59, 47, 39, 0.07); /* Kimi：柔和投影做"浮起玻璃条" */
 }
 
-/* 表头别再用生硬的满宽直角横带：把首尾单元格四角圆到 --radius-sm，整条表头读作圆角浮起条 */
+/* Kimi 主方案：表头做成圆角浮起条。圆角取 12px，形成 16(卡片)→15(header)→12(表头)→10(按钮) 的层级 */
 .usage-table thead th:first-child {
-  border-top-left-radius: var(--radius-sm);
-  border-bottom-left-radius: var(--radius-sm);
+  border-top-left-radius: 12px;
+  border-bottom-left-radius: 12px;
 }
 .usage-table thead th:last-child {
-  border-top-right-radius: var(--radius-sm);
-  border-bottom-right-radius: var(--radius-sm);
+  border-top-right-radius: 12px;
+  border-bottom-right-radius: 12px;
 }
 
 /* 「用途」彩色小徽标：暖色系内低饱和区分 */
