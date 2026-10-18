@@ -971,7 +971,7 @@ body.chat-open .page-wrap {
   --page-pad: 28px;
   width: auto;
   max-width: none;
-  margin-right: var(--dock-w);
+  margin-right: calc(var(--dock-w) + 24px); /* 抽屉是右侧内缩 12px 的浮动卡片，留同样呼吸缝，别让内容钻到面板底下 */
 }
 
 /* 窄屏放不下并排：抽屉退化成覆盖层，主体不再让位、宽度沿用上面的自适应上限 */
@@ -1003,28 +1003,88 @@ body.chat-open .page-wrap {
 
 /* ------------------------------------------------------- 对话侧边栏 */
 
-/* 右侧抽屉：收起时整体推到屏幕外，打开时滑回来。
+/* 右侧抽屉：收起时推到屏幕外，打开时"浮"回来 —— 一张圆角磨砂卡片，
+   入场带前摇(反向蓄力)+过冲回弹，内部各区块交错淡入上移；收起利落略快。
    放在 body 直接子级（不在 .container 里），否则会被 max-width 和 padding 挤变形。 */
 .chat-dock {
   position: fixed;
-  top: 0;
-  right: 0;
+  top: 12px;
+  right: 12px;
   z-index: 1040;
   display: flex;
   flex-direction: column;
+  height: calc(100vh - 24px);
   width: var(--dock-w);
-  height: 100vh;
   background: var(--glass);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border-left: 1px solid var(--glass-line);
+  border: 1px solid var(--glass-line);      /* 四边描边，不再只有左边 */
+  border-radius: 20px;                        /* 略大于 --radius，区分"面板"与"卡片"层级 */
   box-shadow: var(--shadow-lg);
-  transform: translateX(101%);
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;                           /* 圆角裁切内容；backdrop-filter 交给 .chat-settled 再开，避免 transform 期间采样撕裂 */
+  isolation: isolate;
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 body.chat-open .chat-dock {
-  transform: none;
+  pointer-events: auto;
+  animation: dock-in 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 落位后再开磨砂 blur：动画期间零合成抖动 */
+body.chat-open .chat-dock.chat-settled {
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+/* 收起：无蓄力、比打开短(220ms)，不用被观赏 */
+.chat-dock.chat-was-open {
+  animation: dock-out 0.22s cubic-bezier(0.5, 0, 0.75, 0) forwards;
+}
+
+@keyframes dock-in {
+  0%   { transform: translateX(calc(100% + 24px)); opacity: 0; }
+  12%  { transform: translateX(calc(100% + 16px)); opacity: 0; } /* 反向蓄力：先朝屏外再退 8px */
+  40%  { opacity: 1; }
+  62%  { transform: translateX(-10px); }                         /* 过冲：向左越过落位点 */
+  82%  { transform: translateX(3px); }                           /* 回弹余波 */
+  100% { transform: translateX(0); opacity: 1; }
+}
+@keyframes dock-out {
+  from { transform: translateX(0); opacity: 1; }
+  to   { transform: translateX(calc(100% + 24px)); opacity: 0; }
+}
+
+/* 内部交错：head → sessionbar → log → foot 依次淡入上移。
+   仅入场那一次触发（靠 .chat-enter），显式列这四块、不碰 .chat-resizer；
+   用 both 让"延迟期间"就停在 from(透明)，既错开又不会误锁成永久隐藏。 */
+body.chat-open .chat-dock.chat-enter > .chat-head,
+body.chat-open .chat-dock.chat-enter > .chat-sessionbar,
+body.chat-open .chat-dock.chat-enter > .chat-log,
+body.chat-open .chat-dock.chat-enter > .chat-foot {
+  animation: dock-item-in 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.chat-dock > .chat-head       { animation-delay: 0.10s; }
+.chat-dock > .chat-sessionbar { animation-delay: 0.16s; }
+.chat-dock > .chat-log        { animation-delay: 0.22s; }
+.chat-dock > .chat-foot       { animation-delay: 0.28s; }
+@keyframes dock-item-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* 降级：prefers-reduced-motion 去掉蓄力/过冲/交错，只留极短淡入 */
+@media (prefers-reduced-motion: reduce) {
+  body.chat-open .chat-dock { animation: dock-in-reduced 0.15s ease-out forwards; }
+  body.chat-open .chat-dock.chat-enter > .chat-head,
+  body.chat-open .chat-dock.chat-enter > .chat-sessionbar,
+  body.chat-open .chat-dock.chat-enter > .chat-log,
+  body.chat-open .chat-dock.chat-enter > .chat-foot { animation: none; opacity: 1; }
+}
+@keyframes dock-in-reduced {
+  from { transform: translateX(calc(100% + 24px)); opacity: 0; }
+  to   { transform: translateX(0); opacity: 1; }
 }
 
 .chat-head {
