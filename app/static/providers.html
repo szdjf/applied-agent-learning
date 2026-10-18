@@ -280,7 +280,6 @@
 
       // 每家一句针对性提示（方舟的模型名口径、百炼地址、免费档后缀这类"实测坑"写死在这儿）
       const HINTS = {
-        glm: "免费档模型名必须带 -flash（如 glm-4-flash）；写成 glm-4 是收费档，免费账号会 429 余额不足。",
         bailian:
           "阿里云百炼走 OpenAI 兼容端点（地址已带 /compatible-mode/v1）；模型名如 qwen-plus / qwen-max。余额、免费额度请到百炼控制台看。",
         ark: "火山方舟的「模型名」填控制台里的 Model ID（如 doubao-seed-2-1-lite-…）或接入点 ep-xxxx；前提是账号已在方舟「开通管理」里开通该模型，否则返回 ModelNotOpen。",
@@ -293,7 +292,6 @@
 
       // 字母瓷砖：每家一个字 + 一个秋色（都是从壁纸里取出来的暖调）
       const MONO = {
-        glm: ["智", "#c2603e"],
         bailian: ["百", "#d9a03c"],
         ark: ["火", "#b04a3a"],
         sensenova: ["汤", "#b06a2e"],
@@ -303,7 +301,7 @@
 
       // 这几家的接口地址是各家官方固定的，锁成只读防误删；
       // 「自定义（中转站）」不在名单里，保持可填任意地址。
-      const LOCKED_BASE = new Set(["glm", "bailian", "ark", "sensenova", "local"]);
+      const LOCKED_BASE = new Set(["bailian", "ark", "sensenova", "local"]);
 
       // 顶部一条轻提示（成功/失败都用它，几秒后自动淡掉）
       function notice(kind, text) {
@@ -376,7 +374,7 @@
               <label class="form-label small mb-1">模型名</label>
               <div class="input-group input-group-sm mb-2">
                 <input id="model_${p.provider}" class="form-control" autocomplete="off"
-                       placeholder="如 glm-4-flash" value="${esc(p.model)}" />
+                       placeholder="如 kimi-k3 / glm-5.2" value="${esc(p.model)}" />
                 <button type="button" class="btn btn-fetch-models" data-provider="${p.provider}"
                         aria-haspopup="dialog" aria-expanded="false">拉取模型</button>
               </div>
