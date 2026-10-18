@@ -798,55 +798,10 @@ def validate(
     # 实测就是这么丢掉复习的（4 条主线正好 240 分钟，一条复习都没有）。
     candidates = _fill_review(candidates, budget, warnings)
 
-    # 治跳步：先顺延（把越级挑的换回最靠前的未完成项），再补量——顺序不能反，
-    # 否则顺延掉越级任务后没东西补，会欠时长（实测 120/180）。
-    candidates = _enforce_order(candidates, main_pool or [], warnings)
-
     # 第 12 条：排不满时长就从主线池继续补（放在最后，把剩下的额度用满；补的全是主线，占比只会升）
     candidates = _fill_budget(candidates, budget, main_pool or [], warnings)
 
     return _sort_candidates(candidates), warnings
-
-
-def _enforce_order(
-    candidates: list[Candidate], main_pool: list[Candidate], warnings: list[str]
-) -> list[Candidate]:
-    """代码级强制主线按文档行号顺延（治"跳步"，呼应"代码决定不赌模型"）。
-
-    只动主线新学任务，不碰复习/后路。对每个主线方向：模型挑了 K 条，
-    就应是该方向"最靠前的 K 个未完成项"；若它跳过了更靠前的，就顺延回最靠前的 K 个。
-    main_pool 是"未完成且有(Nmin)的主线任务"，天然按文档顺序，取其前 K 个即正确答案。
-    """
-    if not config.ENFORCE_TASK_ORDER:
-        return candidates
-
-    # 每个方向的未完成主线，按真实行号升序
-    pool_by_dir: dict[str, list[Candidate]] = {}
-    for p in main_pool:
-        pool_by_dir.setdefault(p.direction, []).append(p)
-    for lst in pool_by_dir.values():
-        lst.sort(key=lambda p: p.doc_line or 0)
-
-    result = list(candidates)
-    for direction in config.MAIN_DIRECTIONS:
-        picked = [
-            c for c in result
-            if c.direction == direction and c.task_type != "复习"
-        ]
-        undone = pool_by_dir.get(direction, [])
-        if not picked or not undone:
-            continue
-        should = undone[: len(picked)]  # 该方向本该挑的最靠前的 K 个
-        if {c.doc_line for c in picked} == {s.doc_line for s in should}:
-            continue  # 已经是顺序正确的，不动
-        skipped = [c.title for c in picked if c.doc_line not in {s.doc_line for s in should}]
-        promoted = [s.title for s in should if s.doc_line not in {c.doc_line for c in picked}]
-        warnings.append(
-            f"顺序修正[{direction}]：检测到跳过更靠前的未完成任务，"
-            f"已顺延为「{'、'.join(promoted)}」（把「{'、'.join(skipped)}」往后挪）"
-        )
-        result = [c for c in result if c not in picked] + list(should)
-    return result
 
 
 def _dedupe(candidates: list[Candidate], warnings: list[str]) -> list[Candidate]:

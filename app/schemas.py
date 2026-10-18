@@ -52,26 +52,10 @@ class LLMProviderOut(BaseModel):
     has_key: bool
 
 
-class LLMChoiceOut(BaseModel):
-    """对话抽屉下拉里的一个「常用模型」快捷项（config.LLM_CHOICES 的展开）。
-
-    provider + model 是选中后要切到的目标；has_key/ is_active 供前端标注
-    「（未配置 Key）」和「· 当前」。Key 同样不回传。
-    """
-
-    key: str  # 快捷项代号：deepseek / doubao / glm
-    label: str  # 友好显示名
-    provider: str  # 落到哪一家：glm / deepseek / custom
-    model: str
-    has_key: bool
-    is_active: bool  # 当前是不是就用着这一项
-
-
 class LLMOut(BaseModel):
     active: str  # 当前启用的代号
     active_label: str
     providers: list[LLMProviderOut]
-    choices: list[LLMChoiceOut] = []  # 下拉里列的那几个常用模型
 
 
 class LLMIn(BaseModel):

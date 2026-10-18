@@ -38,7 +38,6 @@ from app.schemas import (
     JobCreatedOut,
     JobStatus,
     LLMActiveIn,
-    LLMChoiceOut,
     LLMIn,
     LLMModelsOut,
     LLMOut,
@@ -420,27 +419,10 @@ def _llm_out(db: Session) -> LLMOut:
                 has_key=bool(fields["api_key"]),
             )
         )
-    # 下拉里的「常用模型」：把 config.LLM_CHOICES 展开成可直接切的目标，
-    # is_active 用**这一家当前实际生效的模型名**去比（不是拿配置里的默认值比），
-    # 这样用户在【模型】弹窗里手改过模型名也不会误判当前项。
-    choices = []
-    for ch in config.LLM_CHOICES:
-        fields = _llm_fields(db, ch["provider"])
-        choices.append(
-            LLMChoiceOut(
-                key=ch["key"],
-                label=ch["label"],
-                provider=ch["provider"],
-                model=ch["model"],
-                has_key=bool(fields["api_key"]),
-                is_active=ch["provider"] == active and fields["model"] == ch["model"],
-            )
-        )
     return LLMOut(
         active=active,
         active_label=config.LLM_PRESETS[active]["label"],
         providers=providers,
-        choices=choices,
     )
 
 
