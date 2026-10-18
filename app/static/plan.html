@@ -11,7 +11,7 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.31" rel="stylesheet" />
+    <link href="/static/style.css?v=1.32" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
@@ -733,10 +733,11 @@
         const on =
           open === undefined ? !document.body.classList.contains("chat-open") : !!open;
         if (on) {
-          // 重置动画类 → 加 chat-open → 强制 reflow → 挂 chat-enter，保证每次入场都重放前摇+过冲+交错
-          dock.classList.remove("chat-enter", "chat-settled", "chat-was-open");
+          // 重置动画类 → 加 chat-open（同帧触发 margin-in + dock-in）→ 强制 reflow → 挂 chat-enter
+          document.body.classList.remove("chat-was-open");
+          dock.classList.remove("chat-enter", "chat-settled");
           document.body.classList.add("chat-open");
-          void dock.offsetWidth; // 触发重排，让 CSS 动画重新起跑
+          void dock.offsetWidth; // 触发重排，让 CSS 动画每次重放
           dock.classList.add("chat-enter");
           clearTimeout(dock._settleTimer);
           dock._settleTimer = setTimeout(
@@ -749,10 +750,11 @@
         } else {
           dock.classList.remove("chat-enter", "chat-settled");
           clearTimeout(dock._settleTimer);
-          dock.classList.add("chat-was-open"); // 播收起动画
+          // chat-was-open 挂到 body：同一帧同时驱动 margin-out(内容收回) 与 dock-out(抽屉滑走)，同步不重合
+          document.body.classList.add("chat-was-open");
           document.body.classList.remove("chat-open");
           document.getElementById("chatToggle").textContent = "和 Agent 讨论";
-          setTimeout(() => dock.classList.remove("chat-was-open"), 260); // 动画后清类保持干净
+          setTimeout(() => document.body.classList.remove("chat-was-open"), 260); // 动画后清类保持干净
         }
       }
 

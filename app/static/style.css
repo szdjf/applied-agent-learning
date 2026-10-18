@@ -964,21 +964,46 @@ code.path {
   padding-right: var(--page-pad);
 }
 
-/* 抽屉展开：主体铺满剩余宽度，右边缘紧贴抽屉左边缘（不留缝）。
+/* 抽屉展开：主体让位、右边缘始终紧跟抽屉左缘（恒定 12px 缝）。
+   关键：让位动画 margin-in/margin-out 与抽屉 dock-in/dock-out 共用同一条时间轴
+   （同 duration、同 easing、同关键帧百分比），逐帧镜像 → 任意一帧都不重合。
    必须一起改 width——Bootstrap 的 .container 写死了 width:100%，
    只加右边距的话会往右溢出整条抽屉的宽度，页面冒出横向滚动条。 */
 body.chat-open .page-wrap {
   --page-pad: 28px;
   width: auto;
   max-width: none;
-  margin-right: calc(var(--dock-w) + 24px); /* 抽屉是右侧内缩 12px 的浮动卡片，留同样呼吸缝，别让内容钻到面板底下 */
+  margin-right: calc(var(--dock-w) + 24px);
+  animation: margin-in 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* 窄屏放不下并排：抽屉退化成覆盖层，主体不再让位、宽度沿用上面的自适应上限 */
+/* 收起：内容右缘跟着抽屉左缘一起"收回"，加速离场，同 0.22s 同曲线 */
+body.chat-was-open .page-wrap {
+  animation: margin-out 0.22s cubic-bezier(0.5, 0, 0.75, 0) both;
+}
+
+/* margin 关键帧逐帧镜像 dock 的 translateX：
+   dock-in 62% 过冲 -10px → margin 冲到 dockW+34；82% 回弹 +3 → dockW+21；
+   这样抽屉左缘与内容右缘的间距恒定，重合在数学上不可能发生。 */
+@keyframes margin-in {
+  0%   { margin-right: 0; }
+  12%  { margin-right: 8px; }
+  62%  { margin-right: calc(var(--dock-w) + 34px); }
+  82%  { margin-right: calc(var(--dock-w) + 21px); }
+  100% { margin-right: calc(var(--dock-w) + 24px); }
+}
+@keyframes margin-out {
+  from { margin-right: calc(var(--dock-w) + 24px); }
+  to   { margin-right: 0; }
+}
+
+/* 窄屏放不下并排：抽屉退化成覆盖层，主体不再让位、也不跑让位动画 */
 @media (max-width: 1120px) {
-  body.chat-open .page-wrap {
+  body.chat-open .page-wrap,
+  body.chat-was-open .page-wrap {
     --page-pad: 12px;
     margin-right: 0;
+    animation: none;
   }
 }
 
@@ -1038,9 +1063,10 @@ body.chat-open .chat-dock.chat-settled {
   -webkit-backdrop-filter: var(--glass-blur);
 }
 
-/* 收起：无蓄力、比打开短(220ms)，不用被观赏 */
-.chat-dock.chat-was-open {
-  animation: dock-out 0.22s cubic-bezier(0.5, 0, 0.75, 0) forwards;
+/* 收起：无蓄力、比打开短(220ms)；改由 body.chat-was-open 驱动，
+   这样它和 margin-out 同帧、同曲线、同时长，内容右缘跟着抽屉左缘一起收。 */
+body.chat-was-open .chat-dock {
+  animation: dock-out 0.22s cubic-bezier(0.5, 0, 0.75, 0) both;
 }
 
 @keyframes dock-in {
@@ -1053,6 +1079,7 @@ body.chat-open .chat-dock.chat-settled {
 }
 @keyframes dock-out {
   from { transform: translateX(0); opacity: 1; }
+  70%  { opacity: 0; }
   to   { transform: translateX(calc(100% + 24px)); opacity: 0; }
 }
 
@@ -1077,6 +1104,9 @@ body.chat-open .chat-dock.chat-enter > .chat-foot {
 /* 降级：prefers-reduced-motion 去掉蓄力/过冲/交错，只留极短淡入 */
 @media (prefers-reduced-motion: reduce) {
   body.chat-open .chat-dock { animation: dock-in-reduced 0.15s ease-out forwards; }
+  body.chat-was-open .chat-dock { animation: none; }
+  body.chat-open .page-wrap,
+  body.chat-was-open .page-wrap { animation: none; }
   body.chat-open .chat-dock.chat-enter > .chat-head,
   body.chat-open .chat-dock.chat-enter > .chat-sessionbar,
   body.chat-open .chat-dock.chat-enter > .chat-log,
