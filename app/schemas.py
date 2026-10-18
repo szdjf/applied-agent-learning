@@ -127,9 +127,6 @@ class QuotaOut(BaseModel):
     checked_at: str  # 查询时刻（服务器本地时间，前端原样展示）
     amount: float | None = None  # 总可用余额（单位见 currency）
     currency: str | None = None  # CNY / USD
-    granted: float | None = None  # 赠送余额（DeepSeek 有）
-    topped_up: float | None = None  # 充值余额（DeepSeek 有）
-    spent: float | None = None  # 累计已花（智谱报表有）
     is_available: bool | None = None  # 平台自己判的"还够不够用"（DeepSeek 有）
     low: bool = False  # 低于 config.QUOTA_LOW_AMOUNT——服务端算好，前端只管变色
     note: str | None = None  # 人话说明：失败原因 / 口径差异 / 免费档提示
@@ -198,7 +195,6 @@ class DocSummary(BaseModel):
 
 class DocListOut(BaseModel):
     plan_dir: str
-    truncated: bool = False  # 预留给超限截断提示
     docs: list[DocSummary]
     message: str | None = None
 

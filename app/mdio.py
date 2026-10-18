@@ -98,7 +98,6 @@ class PlanTask:
     reason: str | None = None  # 下一行 `>` 引用内容
     src: str | None = None  # 文件名:行号；手动任务为 None
     wb: str | None = None  # 回写标记 文件名:行号
-    raw: str = ""  # 原始整行（不含换行符）
     # 拆解步骤：模型生成（点任务标题）或你自己手写，写在任务行下面。
     # 带勾选态、可以勾，但**不是任务**——没有 src、不计时长、不参与回写、不进统计。
     steps: list[PlanStep] = field(default_factory=list)
@@ -414,7 +413,6 @@ def parse_plan(text: str) -> list[PlanTask]:
                 reason=reason,
                 src=f"{src_m.group('file').strip()}:{src_m.group('line')}" if src_m else None,
                 wb=f"{wb_m.group('file').strip()}:{wb_m.group('line')}" if wb_m else None,
-                raw=line,
                 steps=steps,
             )
         )

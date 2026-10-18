@@ -2,7 +2,7 @@
 
 职责（纯代码，零模型）：
     pick_daily()   —— 给定今天日期 + 两张表数据，算出该做哪个站 + 命中的规则
-    record_done()  —— 把做完的一题追加进 已做.xlsx（带 Excel 锁检测）
+    record_block() —— 把处理过的一题追加进 已做.xlsx 台账（带 Excel 锁检测）
 
 选题契约（2026-10-02 拍板，五条）：
     ① 难度档按 待做.xlsx 难易度前缀：简单|中等 = 工作日档；难|特别难 = 周末档（数字不看）
@@ -233,31 +233,6 @@ def pick_daily(today: date, catalog_path: Path, done_path: Path,
 
 class DoneLocked(Exception):
     """已做.xlsx 正被 Excel 打开——同目录有 ~$ 锁文件，写它会被覆盖或报 PermissionError。"""
-
-
-def record_done(done_path: Path, *, url: str, name: str, algo: str,
-                difficulty: str = "", completion: str = "完成",
-                backfill: bool = False) -> None:
-    """往 已做.xlsx 追加一行（7 列对齐）。程序只填：网址/名称/难易度(用户给的)/
-    加密算法+备注/代码完成情况；是否做笔记、是否做dy 留空由用户自己补。
-
-    写之前必查 ~$ 锁文件，开着就抛 DoneLocked，绝不硬写（宁可这条没记上也不能把
-    Excel 里你手工维护的 72 行台账覆盖没了）。
-    """
-    import openpyxl
-
-    lock = done_path.parent / f"~${done_path.name}"
-    if lock.exists():
-        raise DoneLocked(f"{done_path.name} 正被 Excel 打开，请先关闭再记录（检测到锁文件 {lock.name}）")
-
-    wb = openpyxl.load_workbook(done_path)
-    ws = wb.active
-    note = f"{algo}【选题】".strip() if algo else "【选题】"
-    if backfill:
-        note += "【回填】"
-    ws.append([url, name, difficulty, note, completion, "", ""])
-    wb.save(done_path)
-    wb.close()
 
 
 def find_catalog_site(catalog_path: Path, query: str) -> dict | None:
