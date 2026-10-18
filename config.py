@@ -171,7 +171,7 @@ ENV_FILE = BASE_DIR / ".env"
 
 # ---------------------------------------------------------------- 逆向"每天一题"自动选题（升级 B）
 
-# feature flag：当前开着（已用真实 GLM 流水线跨天验证）。想停用改回 False 即可。
+# feature flag：当前开着（已用真实流水线跨天验证）。想停用改回 False 即可。
 AUTO_PICK_REVERSE = True
 REVERSE_PICK_MINUTES_EASY = 15  # 工作日（简单档）选题预算：一条 easy 题约 15min
 REVERSE_PICK_MINUTES_HARD = 60  # 周末（难档）选题预算：滑块/vmp/wasm/补环境 实际耗时远高于 easy
@@ -263,7 +263,7 @@ LLM_RETRY = 1  # JSON 解析失败重试次数
 # JSON 解析必败、生成在第 2 步必挂；step1 也会回空但没人校验。对策两招：
 #   ① 命中下面名单的模型带 thinking={"type":"disabled"} 关思考（实测正文直出、又快又稳）
 #   ② max_tokens 提到 8192 兜底（关思考被中转站忽略时仍有余量）
-# glm-4-flash 等非思考模型不命中名单：不带 thinking、仍用 LLM_MAX_TOKENS=4095（智谱上限）
+# 非思考模型不命中上面名单：不带 thinking 字段、仍用默认 LLM_MAX_TOKENS
 # doubao-seed 系列同样是思考型（实测 doubao-seed-2-1-lite 关思考后正常返回，reasoning_tokens=0）
 LLM_THINKING_OFF = ("deepseek-v4", "deepseek-flash", "doubao-seed")  # → 请求带 thinking=disabled（按模型名）
 # 百炼(DashScope)的 Qwen3 系是混合思考模型：实测默认开思考、思考与正文共享 max_tokens，
@@ -288,8 +288,8 @@ LLM_MAX_TOKENS_BY_MODEL = {  # 模型名子串 → 覆盖 LLM_MAX_TOKENS
     # glm-5.2：关思考，但对话回复可能较长，给 8192 免得"话说一半"（4095 会腰斩）
     "glm-5.2": 8192,
 }
-# 单次输出上限。不传时 GLM 走"动态计算"的默认值，长回答会被腰斩（对话里"话说一半"就是这么来的）。
-# 4095 = glm-4-flash 官方输出上限，也是内置各模型里最小的那个上限，换 DeepSeek/中转站同样不会超限报 400。
+# 单次输出上限（未被 LLM_MAX_TOKENS_BY_MODEL 覆盖的模型用它）。显式给足，否则长回答会被
+# 平台默认值腰斩（对话里"话说一半"就是这么来的）。取各家都接受的安全值。
 LLM_MAX_TOKENS = 4095
 JOB_KEEP_SECONDS = 3600  # 内存 job 保留时长，超时清理
 
@@ -331,7 +331,7 @@ AGENT_AUTONOMY_NOTE = (
 def agent_full_auto(provider: str) -> bool:
     """当前启用的 provider 是否享有"完全自主"（强模型免确认）。
 
-    输入：provider 代号（如 bailian / sensenova / glm）。
+    输入：provider 代号（如 bailian / sensenova / ark）。
     输出：True = 危险动作直接执行；False = 危险动作仍需用户点确认。
     """
     return provider in AGENT_FULL_AUTO_PROVIDERS

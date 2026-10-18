@@ -45,7 +45,7 @@ class LLMProviderOut(BaseModel):
     api_key **一律不回传**，只回 has_key —— 页面据此决定 Key 输入框的占位文案。
     """
 
-    provider: str  # 代号：glm / bailian / ark / local / custom
+    provider: str  # 代号：bailian / ark / sensenova / local / custom
     label: str  # 中文名，给页面上的切换按钮用
     base_url: str
     model: str
@@ -105,7 +105,7 @@ class QuotaOut(BaseModel):
     """
 
     ok: bool  # 是否真的拿到了数字
-    provider: str  # 供应商代号（glm / bailian / ark / local / custom）
+    provider: str  # 供应商代号（bailian / ark / sensenova / local / custom）
     label: str  # 中文名，页面直接显示
     model: str  # 当前模型名
     checked_at: str  # 查询时刻（服务器本地时间，前端原样展示）

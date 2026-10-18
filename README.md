@@ -1,6 +1,6 @@
 # 每日学习规划系统
 
-一个**本地运行**的学习调度 Web 网站：把你自己的学习路线 md 丢给它，它调用大模型（智谱 GLM）帮你排出**主线优先、连续推进、带复习**的每日计划。
+一个**本地运行**的学习调度 Web 网站：把你自己的学习路线 md 丢给它，它调用大模型（商汤 SenseNova / 阿里云百炼 / 火山方舟 等 OpenAI 兼容端点）帮你排出**主线优先、连续推进、带复习**的每日计划。
 
 不是"记事本 + 规划器"，而是**学习调度员**——盯着你别跑偏、逼着主线连续推进、顺手帮你复习。
 
@@ -34,8 +34,8 @@
 - **强制接地，不编内容**——每条任务必须带上 `src`（从哪份文档哪一行拆出来的），程序会校验真实性。模型编造的学习主题从结构上进不来。
 - **只有带时长标注的任务才排**——`（90min）` 才进计划；能力清单、验收标准这类 `- [ ]` 是参考项，不会被误排成今日任务。
 - **自动回写**——某条大任务拆出的当日任务全做完，程序自动把规划文档里那行改成 `- [x]`，并在页面显示"已回写：xxx.md 第 N 行"。
-- **小模型也能用**——针对小模型的弱点（无记忆、优先级权衡弱、易幻觉）做了三层加固：两层固定锚点（`profile.md` + 进度快照）、三步管线、代码硬校验闸门。
-- **模型随便换**——右上角【模型】按钮里选智谱 GLM / DeepSeek / 自定义中转站，填地址 + 模型名 + Key 就行，还带【测试连接】验通。
+- **不靠模型自觉**——两层固定锚点（`profile.md` + 进度快照）、三步管线、代码硬校验闸门：接地、防跳步、防编造，换强模型弱模型都稳。
+- **模型随便换**——右上角【模型】按钮里选商汤 SenseNova / 阿里云百炼 / 火山方舟 / 自定义中转站，填地址 + 模型名 + Key 就行，还带【测试连接】验通。
 
 ---
 
@@ -69,7 +69,7 @@ Copy-Item .env.example .env                     # 填你自己的 API Key
 Copy-Item profile.example.md profile.md         # 改成你自己的画像与周配额
 ```
 
-- `GLM_API_KEY` 去 https://open.bigmodel.cn/ 申请；想用 DeepSeek 就填 `DEEPSEEK_API_KEY`（https://platform.deepseek.com/ ）
+- `SENSENOVA_API_KEY` 去 https://platform.sensenova.cn/ 申请（商汤日日新，公测免费）；用百炼填 `BAILIAN_API_KEY`、用方舟填 `ARK_API_KEY`
 - 也可以完全不碰 `.env`：启动后点页面右上角【模型】按钮，选好供应商、填 Key，点【保存并启用】即可
 - `profile.md` 是**给 Agent 看的全局设置**，每次生成计划时放在提示词最前面、优先级最高。重点改这三块：**学习者画像**、**方向定义与优先级**、**每周时间配额**
 
@@ -127,14 +127,19 @@ python run.py
 ├── app/
 │   ├── main.py          # FastAPI 接口（页面 + API）
 │   ├── database.py      # 数据库连接
-│   ├── models.py        # ORM：notes / settings / doc_meta
+│   ├── models.py        # ORM：notes / settings / doc_meta / chat_sessions / chat_messages / llm_usage
 │   ├── schemas.py       # 请求响应格式
 │   ├── agent.py         # 提示词拼接 + 调大模型 + JSON 解析
 │   ├── jobs.py          # 后台生成任务
 │   ├── mdio.py          # md 解析、每日计划读写、回写定位
 │   └── static/
-│       ├── plan.html        # 今日计划页（含右上角【模型】按钮）
-│       └── materials.html   # 学习素材页
+│       ├── plan.html        # 今日计划页（含右侧 Agent 讨论抽屉）
+│       ├── materials.html   # 学习素材页
+│       ├── providers.html   # 模型配置页
+│       ├── usage.html       # Token 用量页
+│       ├── style.css        # 全站唯一样式源（改样式要 bump ?v=）
+│       ├── api.js           # 公共前端小工具（fetch / esc / 日期）
+│       └── bg/              # 各页背景图
 ├── 学习路线和规划文件/    # ← 把你的路线 md 放这里
 │   └── _说明.txt          # 目录说明与格式要求
 ├── plans/               # 每日计划 md（程序生成）【不进仓库】
@@ -150,11 +155,11 @@ python run.py
 | 后端 | Python + FastAPI + Uvicorn |
 | 数据库 | SQLite + SQLAlchemy ORM（只存索引和元数据） |
 | 前端 | 静态 HTML + Bootstrap 5（CDN）+ 原生 JS fetch |
-| Agent | 智谱 GLM `glm-4-flash`（免费档）/ DeepSeek `deepseek-flash` / 任意 OpenAI 兼容中转站 |
+| Agent | 商汤 SenseNova（`kimi-k3` / `glm-5.2`，公测免费）/ 阿里云百炼 / 火山方舟 / 任意 OpenAI 兼容中转站 |
 
 想换模型：点页面右上角【模型】按钮，选供应商、填 Base URL + 模型名 + API Key，点【保存并启用】即可，架构一行不用动。
 
-> 智谱那边**模型名要带 `-flash`**（如 `glm-4-flash`）才是免费档；写成 `glm-4` / `glm-5.3` 属收费档，免费账号会直接报 429 余额不足。
+> 商汤 SenseNova：`model=auto` 会 404，**必须填具体模型 id**（`kimi-k3` / `glm-5.2` / `sensenova-6.8-flash-lite`…）；其中 `kimi-k3` 只接受 `temperature=1`（本项目已按模型名处理，别家仍用 0.3）。
 
 ---
 

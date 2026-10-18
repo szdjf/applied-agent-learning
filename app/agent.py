@@ -128,7 +128,7 @@ class Candidate:
 class LLMConfig:
     """一次模型调用要用的三样东西：接口地址 + 模型名 + Key。
 
-    三家（GLM / DeepSeek / 中转站）都走 OpenAI 兼容协议，所以凑齐这三样就能换模型，
+    各家（商汤 / 百炼 / 方舟 / 中转站 …）都走 OpenAI 兼容协议，所以凑齐这三样就能换模型，
     调用代码一行不用动。frozen：配置要跟着请求穿到后台线程里，冻住就不会被半路改掉。
     api_key 不参与 repr —— 免得它被打印进报错日志。
     """
@@ -139,7 +139,7 @@ class LLMConfig:
 
 
 def default_llm() -> LLMConfig:
-    """没显式指定模型时用哪个：config 里的 GLM 预设（也就是改动前的老行为）。
+    """没显式指定模型时用哪个：config 里的默认 provider 预设（DEFAULT_LLM_PROVIDER）。
 
     只给裸调模型（call_llm）和自测用；正式链路一律由 main.py 从数据库取配置传进来。
     """
@@ -328,7 +328,7 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
         "model": model,
         "messages": messages,
         "temperature": 0.3,  # 规划类任务要稳定，不要发散
-        "max_tokens": config.LLM_MAX_TOKENS,  # 显式给足输出上限，否则长回答会被 GLM 默认值腰斩
+        "max_tokens": config.LLM_MAX_TOKENS,  # 显式给足输出上限，否则长回答会被平台默认值腰斩
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -352,7 +352,7 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
 def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None = None) -> str:
     """调用大模型（OpenAI 兼容协议），返回正文文本。
 
-    输入：messages、是否强制 JSON、用哪套模型配置（空则用 config 里的 GLM 预设）。
+    输入：messages、是否强制 JSON、用哪套模型配置（空则用 config 默认 provider 预设）。
     输出：模型返回的字符串。
     失败时：统一抛 AgentError（超时 / HTTP 错误 / 未配 Key）。
     """
@@ -438,7 +438,7 @@ def _slice_braces(text: str) -> str:
 def _loads_json_obj(text: str) -> dict | None:
     """尽力把模型输出落成 dict，要求顶层是对象；都失败返回 None。
 
-    先剥围栏试一次，不行再按花括号切一刀试——实测 glm-4-flash 这两种脏输出都出现过，
+    先剥围栏试一次，不行再按花括号切一刀试——实测早期弱模型这两种脏输出都出现过，
     解析不出来就会把整段 JSON 当回复显示给用户，所以这里必须兜住。
     """
     text = (text or "").strip()
@@ -457,7 +457,7 @@ def _loads_json_obj(text: str) -> dict | None:
 def parse_json_reply(text: str) -> dict | None:
     """把模型回复解析成 dict。失败返回 None（由调用方决定重试）。
 
-    实测 glm-4-flash 会把 JSON 塞进 {"answer": ...} 里，而且值有两种形状：
+    实测早期弱模型会把 JSON 塞进 {"answer": ...} 里，而且值有两种形状：
     被转义的字符串，或者已经解析好的对象。两种都要拆。
     只拆一层，再深说明模型已经跑偏了，拆下去也没意义。
     """
@@ -1897,14 +1897,14 @@ if __name__ == "__main__":
     assert p["response_format"] == {"type": "json_object"}, p
     p = _llm_payload("deepseek-flash", [{"role": "user", "content": "x"}], True)
     assert p["thinking"] == {"type": "disabled"} and p["max_tokens"] == 8192, p
-    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], False)
+    p = _llm_payload("unknown-model", [{"role": "user", "content": "x"}], False)
     assert "thinking" not in p and "response_format" not in p, p
     assert p["max_tokens"] == config.LLM_MAX_TOKENS, p
     # v1.24：百炼 Qwen3 关思考（enable_thinking:false + 预算 8192），非百炼主机不带该字段
     p = _llm_payload("qwen3.8-27b", [{"role": "user", "content": "x"}], True,
                      "https://dashscope.aliyuncs.com/compatible-mode/v1")
     assert p.get("enable_thinking") is False and p["max_tokens"] == 8192, p
-    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
+    p = _llm_payload("unknown-model", [{"role": "user", "content": "x"}], True,
                      "https://open.bigmodel.cn/api/paas/v4")
     assert "enable_thinking" not in p, p
     # v1.25：商汤 kimi-k3 → temperature 强制 1、预算 8192、关思考；别家仍是 0.3
@@ -1916,7 +1916,7 @@ if __name__ == "__main__":
     assert p["thinking"] == {"type": "disabled"} and p["temperature"] == 0.3 and p["max_tokens"] == 8192, p
     p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://open.bigmodel.cn/api/paas/v4")
     assert "thinking" not in p, p
-    p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
+    p = _llm_payload("unknown-model", [{"role": "user", "content": "x"}], True,
                      "https://open.bigmodel.cn/api/paas/v4")
     assert p["temperature"] == 0.3, p
     print("[ok] _llm_payload 思考型模型关思考/提预算，glm 不受影响；百炼 Qwen3 关思考；商汤 temperature=1")

@@ -380,7 +380,7 @@ def _llm_fields(db: Session, provider: str) -> dict:
     """某一家当前生效的 地址 / 模型名 / Key。
 
     取值顺序：页面上存过的 → 出厂预设。Key 多一层：页面没存过就去环境变量里找
-    （.env 里的 GLM_API_KEY 等），这样"只配 .env 也能用"的老用法不变。
+    （.env 里的 *_API_KEY），这样"只配 .env 也能用"的老用法不变。
     本地部署（local）不校验真 Key，但 OpenAI 兼容协议要 Authorization 头非空——没 Key
     时在这儿统一塞一个占位 "ollama"，省得调用/测试/切换/额度各处各写一遍。
     """
