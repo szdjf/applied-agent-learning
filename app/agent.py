@@ -336,10 +336,10 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
         payload["thinking"] = {"type": "disabled"}
     if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OFF):
         payload["enable_thinking"] = False  # DashScope 专有：关 Qwen3 思考，实测快 10 倍
-    if any(s in model for s in config.LLM_MODELS_THINKING_OBJECT_OFF):
-        payload["thinking"] = {"type": "disabled"}  # 按模型名关思考（仅 kimi-k3 等；glm-5.2 保留思考）
+    if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OBJECT_OFF):
+        payload["thinking"] = {"type": "disabled"}  # 商汤全系关思考（生成要快而稳，实测开思考会超时）
     if any(s in model for s in config.LLM_MODELS_FIXED_TEMP):
-        # 仅 kimi-k3 这类只接受 temperature=1 的推理模型锁 1；别家（含 glm-5.2）保持 0.3。
+        # 仅 kimi-k3 这类只接受 temperature=1 的模型锁 1；glm-5.2 等保持默认 0.3。
         # 发 0.3 给 kimi-k3 会 HTTP 400 "field Temperature invalid, only 1 is allowed"（实测）。
         payload["temperature"] = 1.0
     for key, cap in config.LLM_MAX_TOKENS_BY_MODEL.items():
@@ -1956,9 +1956,9 @@ if __name__ == "__main__":
     p = _llm_payload("kimi-k3", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
     assert p["temperature"] == 1.0 and p["max_tokens"] == 8192, p
     assert p["thinking"] == {"type": "disabled"}, p
-    # v1.26：商汤不再整站锁——只有 kimi-k3 关思考+锁温度；glm-5.2 走商汤保留思考、温度 0.3、预算 32768
+    # v1.26 修正：温度锁只给 kimi-k3；glm-5.2 走商汤仍关思考(主机规则)但温度回到 0.3、预算 8192
     p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
-    assert "thinking" not in p and p["temperature"] == 0.3 and p["max_tokens"] == 32768, p
+    assert p["thinking"] == {"type": "disabled"} and p["temperature"] == 0.3 and p["max_tokens"] == 8192, p
     p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://open.bigmodel.cn/api/paas/v4")
     assert "thinking" not in p, p
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,

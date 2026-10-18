@@ -258,7 +258,7 @@ MAX_INPUT_CHARS = 30000  # 素材截断阈值（需求 F17）
 # ---- 省 token + 治跳步（v 优化，A/B 用这两个开关对比）----
 # 喂给模型的文档副本只保留"标题行 + checkbox 任务行 + 引言(>)"，砍掉纯散文/表格。
 # 注意：只压"给模型看的那份"，回写/校验仍读磁盘真实文件（行号不受影响）。
-COMPRESS_DOCS_FOR_PROMPT = False  # v1.26：强模型(glm-5.2/kimi-k3)读全文没问题，压缩反而藏上下文；弱模型再改回 True
+COMPRESS_DOCS_FOR_PROMPT = True  # 喂模型的文档副本压到"标题+任务行+引言"，省 token 也让生成更快；实测关压缩+长文档会拖慢生成甚至超时
 # validate 里代码级强制"主线按文档行号顺延"：模型挑了靠后的、但同方向有更靠前的
 # 未完成项没挑，就自动换成最靠前的（呼应"代码决定，不赌小模型自觉"）。
 ENFORCE_TASK_ORDER = False  # v1.26：信任强模型自己按进度排，不再代码替它做主；弱模型兜底再改回 True
@@ -281,12 +281,12 @@ LLM_THINKING_OFF = ("deepseek-v4", "deepseek-flash", "doubao-seed")  # → 请�
 # （实测同一条 prompt：默认 21.4s / reasoning_tokens=929 → 关掉后 2.1s / reasoning=0）。
 # 这是 DashScope 专有字段，只对 base_url 命中下面主机的请求下发，别发给别家（别家可能 400）。
 LLM_HOST_THINKING_OFF = ("dashscope.aliyuncs.com",)
-# v1.26 修正：原先把"关思考 + temperature=1"按商汤主机(token.sensenova.cn)整站下发，
-# 误伤了 glm-5.2——它本是能思考的旗舰，被强制关思考、温度还锁 1（最发散）→ 规划明显变笨。
-# 实测 glm-5.2 默认就思考、JSON 仍干净，只是预算要给够。改成**按模型名**只锁 kimi-k3
-# （它只接受 temperature=1，发 0.3 会 HTTP 400 "field Temperature invalid, only 1 is allowed"）。
-LLM_MODELS_THINKING_OBJECT_OFF = ("kimi-k3",)  # → 请求带 thinking:{type:"disabled"}
-LLM_MODELS_FIXED_TEMP = ("kimi-k3",)  # → temperature 强制 1（仅 kimi-k3 只接受 1）
+# v1.26 修正：真正让 glm-5.2"变笨"的是 temperature 被按商汤主机整站锁成 1（最发散）→ 规划乱跳。
+# 所以只把"锁温度"改成**按模型名**（仅 kimi-k3 锁 1，glm-5.2 拿回 0.3）。
+# "关思考"仍按主机整站下发：实测给 glm-5.2 开思考后生成第 1 步就要 ~110s、第 2 步直接超时
+# （>LLM_TIMEOUT 120s），关思考才又快又稳——它本来在原设计里就是关思考的，不是被误伤项。
+LLM_HOST_THINKING_OBJECT_OFF = ("token.sensenova.cn",)  # → 商汤全系带 thinking:{type:"disabled"}
+LLM_MODELS_FIXED_TEMP = ("kimi-k3",)  # → temperature 强制 1（仅 kimi-k3 只接受 1；glm-5.2 用 0.3）
 LLM_MAX_TOKENS_BY_MODEL = {  # 模型名子串 → 覆盖 LLM_MAX_TOKENS
     "deepseek-v4": 8192,
     "deepseek-flash": 8192,
@@ -295,8 +295,8 @@ LLM_MAX_TOKENS_BY_MODEL = {  # 模型名子串 → 覆盖 LLM_MAX_TOKENS
     "qwen3": 8192,
     # 商汤 kimi-k3：推理模型，思考与正文共享预算（官方上限 65536），给足余量免得被 4095 卡
     "kimi-k3": 8192,
-    # glm-5.2 放开思考：思考与正文共享预算（官方上限 131072），给足 32768 免得思考吃满导致 JSON 空
-    "glm-5.2": 32768,
+    # glm-5.2：关思考，但对话回复可能较长，给 8192 免得"话说一半"（4095 会腰斩）
+    "glm-5.2": 8192,
 }
 # 单次输出上限。不传时 GLM 走"动态计算"的默认值，长回答会被腰斩（对话里"话说一半"就是这么来的）。
 # 4095 = glm-4-flash 官方输出上限，也是内置各模型里最小的那个上限，换 DeepSeek/中转站同样不会超限报 400。
