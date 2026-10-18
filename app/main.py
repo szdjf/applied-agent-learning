@@ -592,38 +592,6 @@ def _quota_json(r: httpx.Response) -> dict:
     return data
 
 
-def _quota_glm(_base_url: str, key: str, model: str = "") -> dict:
-    """智谱：开放平台没有余额接口，走**控制台报表**接口（CodexBar #3109 实测可用）。
-
-    这是 best-effort 的野路子，对面改版就失效——失效时如实报错，不猜数字。
-    第三个参数 model 是分派表统一签名用的（方舟那家要用），这家不看它。
-    """
-    r = httpx.get(
-        config.GLM_BALANCE_URL,
-        headers={"Authorization": f"Bearer {key}"},
-        timeout=config.QUOTA_TIMEOUT_S,
-    )
-    r.raise_for_status()
-    data = _quota_json(r)
-    if data.get("success") is False or data.get("code") not in (None, 200):
-        raise ValueError(f"余额接口返回失败：{data.get('msg') or data.get('code')}")
-    # 字段包在 data 里（实测 2026-09-30：{code, msg, data:{availableBalance, balance,
-    # giveAmount, rechargeAmount, totalSpendAmount, ...}, success}）——兼容两层写法
-    inner = data.get("data") if isinstance(data.get("data"), dict) else data
-    amount = _num(inner.get("availableBalance"))
-    if amount is None:
-        amount = _num(inner.get("balance"))
-    if amount is None:
-        raise ValueError("余额接口返回里没有可用余额字段（Key 无效或接口改版？）")
-    out = {"amount": amount, "currency": "CNY"}
-    # 顺手把 明细 也带回去：赠送 / 充值 / 累计已花（面板里当第二行小字）
-    for src, dst in (("giveAmount", "granted"), ("rechargeAmount", "topped_up"), ("totalSpendAmount", "spent")):
-        v = _num(inner.get(src))
-        if v is not None:
-            out[dst] = v
-    return out
-
-
 # ---- 火山方舟免费额度（OpenAPI + AK/SK 签名）--------------------------
 # 为什么非要 AK/SK：2026-10 实测方舟 API Key 调管控面接口一律 400 InvalidAuthorization，
 # 聊天接口响应头也不含额度字段。签名算法照官方 volc-openapi-demos/signature/python 移植。
@@ -830,7 +798,6 @@ def _quota_local(_base_url: str, _key: str, _model: str = "") -> dict:
 
 # 按供应商分派到各自的查询函数（键必须覆盖 config.LLM_PRESETS 的每一家，漏一家切过去就报错）
 _QUOTA_FETCH = {
-    "glm": _quota_glm,
     "bailian": _quota_bailian,
     "ark": _quota_custom,  # 它内部按 base_url 含 volces.com 走方舟免费额度
     "sensenova": _quota_sensenova,
@@ -864,9 +831,6 @@ def get_llm_quota(db: Session = Depends(get_db)) -> QuotaOut:
     except Exception as e:  # noqa: BLE001 —— best-effort 展示件，任何失败都翻成 note
         return QuotaOut(ok=False, note=_quota_note(e), **base)
     amount = info.get("amount")
-    if provider == "glm" and amount == 0:
-        # 智谱免费档（glm-4-flash）不扣余额，0 也能用——别让红字吓退开箱用户
-        info["note"] = "余额为 0：glm-4-flash 这类免费档照常能用，换收费模型才需要充值"
     # 方舟免费额度直接报 token 数（真源），原样返回；折算只对"余额是钱"的那几家做
     direct = info.pop("tokens_left", None)
     info.pop("free_total", None)  # 明细已经写进 note 了，schema 没这两个字段

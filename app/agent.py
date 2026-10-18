@@ -336,11 +336,11 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
         payload["thinking"] = {"type": "disabled"}
     if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OFF):
         payload["enable_thinking"] = False  # DashScope 专有：关 Qwen3 思考，实测快 10 倍
-    if base_url and any(h in base_url for h in config.LLM_HOST_THINKING_OBJECT_OFF):
-        payload["thinking"] = {"type": "disabled"}  # 商汤全系按主机关思考（thinking 对象，非 enable_thinking）
-    if base_url and any(h in base_url for h in config.LLM_HOST_FIXED_TEMP):
-        # v1.25：商汤 kimi-k3 等推理模型只接受 temperature=1，发 0.3 会 HTTP 400
-        # "field Temperature invalid, only 1 is allowed for this model"（实测）。
+    if any(s in model for s in config.LLM_MODELS_THINKING_OBJECT_OFF):
+        payload["thinking"] = {"type": "disabled"}  # 按模型名关思考（仅 kimi-k3 等；glm-5.2 保留思考）
+    if any(s in model for s in config.LLM_MODELS_FIXED_TEMP):
+        # 仅 kimi-k3 这类只接受 temperature=1 的推理模型锁 1；别家（含 glm-5.2）保持 0.3。
+        # 发 0.3 给 kimi-k3 会 HTTP 400 "field Temperature invalid, only 1 is allowed"（实测）。
         payload["temperature"] = 1.0
     for key, cap in config.LLM_MAX_TOKENS_BY_MODEL.items():
         if key in model:
@@ -360,7 +360,7 @@ def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None
     if not llm.api_key:
         raise AgentError(
             f"未配置「{llm.model}」的 API Key：请点页面右上角【模型】填一下，"
-            "或在 .env 里配置 GLM_API_KEY"
+            "或在 .env 里配置对应的环境变量（如 SENSENOVA_API_KEY）"
         )
 
     payload = _llm_payload(llm.model, messages, json_mode, llm.base_url)
@@ -1956,9 +1956,9 @@ if __name__ == "__main__":
     p = _llm_payload("kimi-k3", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
     assert p["temperature"] == 1.0 and p["max_tokens"] == 8192, p
     assert p["thinking"] == {"type": "disabled"}, p
-    # 商汤全系按主机关思考：glm-5.2 走商汤也带 thinking；但走别家(智谱)不能带（别家可能 400）
+    # v1.26：商汤不再整站锁——只有 kimi-k3 关思考+锁温度；glm-5.2 走商汤保留思考、温度 0.3、预算 32768
     p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://token.sensenova.cn/v1")
-    assert p["thinking"] == {"type": "disabled"} and p["temperature"] == 1.0, p
+    assert "thinking" not in p and p["temperature"] == 0.3 and p["max_tokens"] == 32768, p
     p = _llm_payload("glm-5.2", [{"role": "user", "content": "x"}], True, "https://open.bigmodel.cn/api/paas/v4")
     assert "thinking" not in p, p
     p = _llm_payload("glm-4-flash", [{"role": "user", "content": "x"}], True,
