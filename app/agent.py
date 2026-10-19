@@ -9,6 +9,7 @@
 """
 
 import json
+import logging
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -21,6 +22,8 @@ import config
 import httpx
 from app import mdio
 from app import reverse_pick
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- token 记账旁路
 
@@ -349,22 +352,8 @@ def _llm_payload(model: str, messages: list[dict], json_mode: bool, base_url: st
     return payload
 
 
-def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None = None) -> str:
-    """调用大模型（OpenAI 兼容协议），返回正文文本。
-
-    输入：messages、是否强制 JSON、用哪套模型配置（空则用 config 默认 provider 预设）。
-    输出：模型返回的字符串。
-    失败时：统一抛 AgentError（超时 / HTTP 错误 / 未配 Key）。
-    """
-    llm = llm or default_llm()
-    if not llm.api_key:
-        raise AgentError(
-            f"未配置「{llm.model}」的 API Key：请点页面右上角【模型】填一下，"
-            "或在 .env 里配置对应的环境变量（如 SENSENOVA_API_KEY）"
-        )
-
-    payload = _llm_payload(llm.model, messages, json_mode, llm.base_url)
-
+def _chat_request(payload: dict, llm: "LLMConfig") -> dict:
+    """发一次 chat/completions，返回解析后的 JSON。网络/HTTP 错误统一翻成 AgentError。"""
     try:
         resp = httpx.post(
             # 中转站给的地址常带结尾斜杠，这里统一去掉，免得拼出 //chat/completions
@@ -380,10 +369,45 @@ def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None
         raise AgentError(f"大模型返回错误：HTTP {e.response.status_code} {e.response.text[:200]}")
     except httpx.HTTPError as e:
         raise AgentError(f"大模型调用失败：{e}")
+    return resp.json()
 
-    data = resp.json()
+
+def call_llm(messages: list[dict], json_mode: bool = True, llm: LLMConfig | None = None) -> str:
+    """调用大模型（OpenAI 兼容协议），返回正文文本。
+
+    输入：messages、是否强制 JSON、用哪套模型配置（空则用 config 默认 provider 预设）。
+    输出：模型返回的字符串。
+    失败时：统一抛 AgentError（超时 / HTTP 错误 / 未配 Key）。
+
+    截断兜底：若 finish_reason=length（输出被长度上限/服务端提前掐断，商汤免费档偶发），
+    自动重试一次；仍被截断时——对话类在正文末尾追加"被截断"提示（别让用户以为说完了），
+    JSON 类不追加（会污染解析），交给上层 LLM_RETRY 处理。
+    """
+    llm = llm or default_llm()
+    if not llm.api_key:
+        raise AgentError(
+            f"未配置「{llm.model}」的 API Key：请点页面右上角【模型】填一下，"
+            "或在 .env 里配置对应的环境变量（如 SENSENOVA_API_KEY）"
+        )
+
+    payload = _llm_payload(llm.model, messages, json_mode, llm.base_url)
+
+    data = _chat_request(payload, llm)
+    choice = data["choices"][0]
+    if choice.get("finish_reason") == "length":
+        log.warning("模型输出被长度截断（finish=length），自动重试一次：%s", llm.model)
+        data = _chat_request(payload, llm)
+        choice = data["choices"][0]
+
     _emit_usage(data, llm, json_mode)  # 旁路记账：对面回 usage 才记，记不上不影响正文
-    return data["choices"][0]["message"]["content"]
+    text = choice["message"]["content"]
+    if choice.get("finish_reason") == "length":
+        if not json_mode:
+            log.warning("重试后仍被截断，给对话正文追加截断提示：%s", llm.model)
+            text = (text or "") + "\n\n（⚠️ 这条回答达到长度上限被截断了，回复「继续」我接着说完。）"
+        else:
+            log.warning("JSON 模式重试后仍被截断，交由上层重试逻辑处理：%s", llm.model)
+    return text
 
 
 def list_models(llm: LLMConfig) -> list[str]:
