@@ -723,6 +723,35 @@ def collect_main_pool(plan_dir: Path, directions: dict[str, str]) -> list[Candid
     return pool
 
 
+def collect_side_pool(plan_dir: Path, directions: dict[str, str]) -> list[Candidate]:
+    """后路方向里"未完成且有（Nmin）"的条目，按 config.SIDE_FILL_PRIORITY 排好序。
+
+    给碎片时间填充用：主线塞不下的零头，优先拿 AI Agent、再数据开发、再网安渗透补。
+    同方向内按文档行号升序（保持推进顺序）。
+    """
+    prio = {d: i for i, d in enumerate(config.SIDE_FILL_PRIORITY)}
+    pool: list[Candidate] = []
+    for path in mdio.scan_docs(plan_dir):
+        direction = directions.get(path.name) or mdio.guess_direction(path.name)
+        if direction not in config.SIDE_DIRECTIONS:
+            continue
+        for t in mdio.parse_doc(path):
+            if not t.executable or t.checked:
+                continue
+            pool.append(
+                Candidate(
+                    title=t.text,
+                    direction=direction,
+                    minutes=t.minutes or 0,
+                    src=t.src,
+                    repeat=t.repeat,
+                    doc_line=t.line,
+                )
+            )
+    pool.sort(key=lambda c: (prio.get(c.direction, len(prio)), c.doc_line or 0))
+    return pool
+
+
 # ---------------------------------------------------------------- 硬校验闸门
 
 
@@ -800,6 +829,11 @@ def validate(
 
     # 第 12 条：排不满时长就从主线池继续补（放在最后，把剩下的额度用满；补的全是主线，占比只会升）
     candidates = _fill_budget(candidates, budget, main_pool or [], warnings)
+
+    # 主线也补不动了还剩零头 → 用后路任务填碎片时间（优先 AI Agent），全程守主线占比 ≥ MAIN_RATIO_MIN
+    candidates = _fill_fragments_with_side(
+        candidates, budget, collect_side_pool(plan_dir, directions), warnings
+    )
 
     return _sort_candidates(candidates), warnings
 
@@ -917,6 +951,39 @@ def _fill_budget(
             else f"只排了 {used0} 分钟（可用 {budget} 分钟），已从主线文档补入："
         )
         warnings.append(head + "、".join(c.title for c in added))
+    return out
+
+
+def _fill_fragments_with_side(
+    candidates: list[Candidate], budget: int, side_pool: list[Candidate], warnings: list[str]
+) -> list[Candidate]:
+    """主线补完仍有零头（≥FILL_GAP_MINUTES）→ 用后路任务填碎片时间（side_pool 已按优先级排好）。
+
+    铁律：只在主线达标后吃剩余零头，且每加一条都要保证主线占比仍 ≥ MAIN_RATIO_MIN，
+    绝不让后路喧宾夺主。装不下的（比零头还大的任务）跳过，不硬拆（拆分交给路线文件预切）。
+    """
+    used = sum(c.minutes for c in candidates)
+    if used >= budget - config.FILL_GAP_MINUTES:
+        return candidates
+    main_min = sum(
+        c.minutes for c in candidates
+        if c.direction in config.MAIN_DIRECTIONS and c.task_type != "复习"
+    )
+    used_src = {c.src for c in candidates if c.src}
+    out = list(candidates)
+    for c in side_pool:
+        if len(out) >= config.MAX_TASKS_PER_DAY:
+            break
+        if not c.src or c.src in used_src or used + c.minutes > budget:
+            continue
+        if main_min / (used + c.minutes) < config.MAIN_RATIO_MIN:  # 别把主线占比稀释下去
+            continue
+        out.append(c)
+        used_src.add(c.src)
+        used += c.minutes
+        warnings.append(f"碎片时间填充[{c.direction}]：{c.title}（{c.minutes}min）")
+        if used >= budget - config.FILL_GAP_MINUTES:
+            break
     return out
 
 

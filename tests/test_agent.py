@@ -18,6 +18,7 @@ from app.agent import (
     Materials,
     _clean_steps,
     _fill_budget,
+    _fill_fragments_with_side,
     _llm_payload,
     _plan_hours_after_reserve,
     build_chat_prompt,
@@ -242,6 +243,25 @@ def test_selftests():
     assert _clean_steps("不是列表") == [] and _clean_steps([{"a": 1}, None, 3]) == []
     assert _clean_steps(None) == []
     print("[ok] _clean_steps 去序号 + 去重 + 限长限量 + 垃圾输入退空")
+
+    # 碎片时间用后路填充：主线达标后零头拿 AI Agent 补；且守主线占比 ≥ MAIN_RATIO_MIN
+    cand = [Candidate(title="爬虫", direction="爬虫", minutes=100, src="a.md:1")]
+    sidep = [
+        Candidate(title="Agent", direction="AI Agent", minutes=20, src="b.md:1"),
+        Candidate(title="数开", direction="数据开发", minutes=30, src="c.md:1"),
+    ]
+    w = []
+    filled = _fill_fragments_with_side(cand, 120, sidep, w)
+    assert sum(c.minutes for c in filled) == 120, filled  # 100 主线 + 20 Agent 填满
+    assert any(c.direction == "AI Agent" for c in filled), filled
+    assert w and "碎片时间填充[AI Agent]" in w[0], w
+    # 守占比：主线只 50，塞 60 后路会把主线占比拉到 50/110<50% → 拒绝
+    cand2 = [Candidate(title="逆向", direction="逆向", minutes=50, src="a.md:2")]
+    sidep2 = [Candidate(title="Agent", direction="AI Agent", minutes=60, src="b.md:2")]
+    w2 = []
+    filled2 = _fill_fragments_with_side(cand2, 120, sidep2, w2)
+    assert len(filled2) == 1 and not w2, filled2
+    print("[ok] _fill_fragments_with_side 碎片填后路 + 守主线占比")
 
     print("\n全部通过")
 

@@ -204,6 +204,8 @@ def suggest_hours(d: date | None = None) -> float:
 MAIN_DIRECTIONS = ["爬虫", "逆向"]  # 主线方向（可扩展）
 SIDE_DIRECTIONS = ["网安渗透", "AI Agent", "数据开发"]  # 后路方向
 ALL_DIRECTIONS = MAIN_DIRECTIONS + SIDE_DIRECTIONS
+# 碎片时间填充后路时的优先级：主线塞不下的零头，按这个顺序拿后路任务补（靠前的先填）
+SIDE_FILL_PRIORITY = ("AI Agent", "数据开发", "网安渗透")
 
 MAIN_RATIO_MIN = 0.50  # 主线时长占比下限（需求 7.4 第 1 条）
 MAX_TASKS_PER_DAY = 6  # 单日任务条数上限
