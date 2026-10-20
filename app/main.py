@@ -7,6 +7,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import date as date_cls
@@ -16,12 +17,13 @@ from urllib.parse import quote
 
 import config
 import httpx
-from app import agent, jobs, mdio, reverse_pick
+from app import agent, bg_jobs, jobs, mdio, reverse_pick
 from app.database import SessionLocal, get_db, init_db
 from app.models import ChatMessage, ChatSession, DocMeta, LLMUsage, Note, Setting
 from app.schemas import (
     ActionRunIn,
     ActionView,
+    BgJobStatus,
     ChatActionsOut,
     ChatIn,
     ChatLogOut,
@@ -55,6 +57,8 @@ from app.schemas import (
     QuotaOut,
     SettingIn,
     SettingsOut,
+    StepsJobOut,
+    StepsJobsRunningOut,
     TaskIn,
     ToggleIn,
     ToggleResult,
@@ -70,6 +74,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 RE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -120,11 +125,17 @@ def _page(filename: str) -> FileResponse:
     输入：页面文件名（如 plan.html）。
     输出：FileResponse。
     失败时：文件不存在 → 404 + 中文提示（而不是 500）。
+
+    为什么显式带 Cache-Control: no-cache：只发 ETag/Last-Modified 时，
+    Chrome 会按"启发式新鲜度"（约 (now - Last-Modified) 的 10%）直接用本地缓存、
+    根本不回源问——改完页面刷新半天不生效、误判成"代码没生效"就是这么来的
+    （style.css 有 ?v= 兜底，HTML 没有版本号，只能靠这个头）。
+    no-cache 不是不缓存，是"每次必须回源校验"，配合 ETag 命中就是 304，几乎零成本。
     """
     path = config.STATIC_DIR / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"页面文件不存在：{filename}")
-    return FileResponse(path)
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/", include_in_schema=False)
@@ -1203,6 +1214,47 @@ def get_job_status(job_id: str) -> JobStatus:
     )
 
 
+@app.get("/api/bg-jobs/{job_id}", response_model=BgJobStatus, tags=["每日计划"])
+def get_bg_job(job_id: str) -> BgJobStatus:
+    """轮询聊天 / 拆解的后台任务：running / done / error（app/bg_jobs 注册表）。"""
+    job = bg_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return BgJobStatus(
+        job_id=job.id,
+        status=job.status,
+        message=job.message,
+        result=job.result,
+        error=job.error,
+    )
+
+
+@app.get("/api/plans/{date}/generate/running", response_model=JobCreatedOut, tags=["每日计划"])
+def get_generate_running(date: str) -> JobCreatedOut:
+    """这一天是否有计划生成在跑。页面切走又切回来时靠它续上轮询。"""
+    _check_day(date)
+    job_id = jobs.find_running_job_id(date)
+    if job_id is None:
+        raise HTTPException(status_code=404, detail="这一天没有正在生成的任务")
+    return JobCreatedOut(job_id=job_id)
+
+
+@app.get(
+    "/api/plans/{date}/steps-jobs/running",
+    response_model=StepsJobsRunningOut,
+    tags=["每日计划"],
+)
+def list_steps_running(date: str) -> StepsJobsRunningOut:
+    """这一天还有哪些任务正在拆解（刷新后恢复"解析中"的转圈）。"""
+    _check_day(date)
+    out: list[StepsJobOut] = []
+    for job in bg_jobs.running_of("breakdown"):
+        d, _, line = job.key.partition(":")
+        if d == date and line.isdigit():
+            out.append(StepsJobOut(job_id=job.id, line=int(line)))
+    return StepsJobsRunningOut(jobs=out)
+
+
 @app.post("/api/plans/{date}/tasks", response_model=PlanDetail, tags=["每日计划"])
 def add_task(date: str, payload: TaskIn, db: Session = Depends(get_db)) -> PlanDetail:
     """手动补充一条任务（孤儿任务：无 src、不参与回写、重新生成会被覆盖）。
@@ -1245,14 +1297,16 @@ def delete_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanDeta
     return _plan_detail(date, db)
 
 
-@app.post("/api/plans/{date}/tasks/{line}/steps", response_model=PlanDetail, tags=["每日计划"])
-def breakdown_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanDetail:
-    """把一条任务拆成几条能直接动手的小步骤，写进计划文件。
+@app.post("/api/plans/{date}/tasks/{line}/steps", response_model=JobCreatedOut, tags=["每日计划"])
+def breakdown_task(date: str, line: int, db: Session = Depends(get_db)) -> JobCreatedOut:
+    """把一条任务拆成几条能直接动手的小步骤：起后台 job，立即返回 job_id。
 
+    拆解要等模型十几秒，同步长请求会被导航掐断（和 post_chat 同一个理由）；
+    现在服务端线程里跑完再写计划文件，页面切走/刷新后靠 job 查询续上。
     步骤存在任务行下面（`  - 文字`），下次打开页面直接读出来，不用重复调模型；
     【重新拆解】就是再调一次、整段替换。步骤只是"怎么做"的提示，不是任务：
     不计时长、不参与回写、不进统计。
-    失败时：400 历史日期只读 / 409 行号对不上 / 502 模型不给可用步骤。
+    失败时：400 历史日期只读 / 409 行号对不上；模型失败进 job.error，不再 502。
     """
     _check_day(date)
     # 拆解要往计划文件里写字，属于"改这份计划"——和生成、勾选一样，历史日期只读
@@ -1266,25 +1320,53 @@ def breakdown_task(date: str, line: int, db: Session = Depends(get_db)) -> PlanD
     if task is None:
         raise HTTPException(status_code=409, detail="文件已被修改，请刷新页面")
 
-    try:
-        with agent.scene("拆解"):  # 记账旁路：账上要能分出"拆解"这笔
-            steps = agent.breakdown_task(
-                task.title,
-                task.direction,
-                task.minutes,
-                mdio.doc_context(task.src, plan_dir),
-                _llm_config(db),
-                mdio.read_profile(),
-            )
-    except agent.AgentError as e:
-        # 502：错在对端（模型交不出可用步骤 / 网络不通），不在我们的代码
-        raise HTTPException(status_code=502, detail=str(e))
+    # 模型配置、文档上下文、profile 都在请求线程里读好带进后台（线程不借请求 session）
+    llm = _llm_config(db)
+    doc_ctx = mdio.doc_context(task.src, plan_dir)
+    profile = mdio.read_profile()
+    title, direction, minutes = task.title, task.direction, task.minutes
 
-    try:
+    def _work() -> dict:
+        steps = agent.breakdown_task(title, direction, minutes, doc_ctx, llm, profile)
         mdio.set_plan_steps(date, line, steps)
-    except mdio.PlanIOError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    return _plan_detail(date, db)
+        wdb = SessionLocal()
+        try:
+            return {"plan": _plan_detail(date, wdb).model_dump()}
+        finally:
+            wdb.close()
+
+    job_id = bg_jobs.start(
+        "breakdown", f"{date}:{line}", _work, message="正在拆解这条任务…"
+    )
+    return JobCreatedOut(job_id=job_id)
+
+
+def _record_reverse_done(title: str) -> str:
+    """勾选「今日一题」后写 已做.xlsx，返回给页面看的提示。
+
+    记账失败绝不抛：勾选主流程不能被 Excel 占用/权限问题打断。
+    最坏情况是这次没进台账；用户关掉 Excel 后取消再勾一次即可补记（record_done 幂等）。
+    """
+    info = reverse_pick.parse_pick_title(title)
+    if info is None:
+        return "已完成，但题目标题解析失败，未写入 已做.xlsx"
+    try:
+        status = reverse_pick.record_done(
+            config.REVERSE_DONE_PATH,
+            config.REVERSE_CATALOG_PATH,
+            url=info["url"],
+            name=info["name"],
+            diff=info["diff"],
+            algo=info["algo"],
+        )
+    except reverse_pick.DoneLocked as e:
+        return f"已勾选，但未写入 已做.xlsx：{e}"
+    except Exception:
+        log.exception("写入 已做.xlsx 失败：%s", info["url"])
+        return "已勾选，但写入 已做.xlsx 失败，详见服务日志"
+    if status == "exists":
+        return f"已做.xlsx 里已有「{info['name']}」，未重复写入"
+    return f"已记入 已做.xlsx：{info['name']}"
 
 
 @app.patch("/api/plans/{date}/tasks/{line}", response_model=ToggleResult, tags=["每日计划"])
@@ -1338,7 +1420,21 @@ def toggle_task(
             (t for t in mdio.parse_plan(mdio.read_plan(date) or "") if t.line == line), task
         )
 
-    return ToggleResult(task=_view(task), writebacks=writebacks, plan=_plan_detail(date, db))
+    # 「今日一题」没有 src，不写学习路线；完成记录走 已做.xlsx 台账。
+    # 记账失败只提示，不影响勾选本身。
+    notices: list[str] = []
+    if agent.is_reverse_pick(task.title):
+        if task.checked and payload.checked:
+            notices.append(_record_reverse_done(task.title))
+        elif not task.checked and current.checked:
+            notices.append("已做.xlsx 是追加式台账，取消勾选不会删除完成记录")
+
+    return ToggleResult(
+        task=_view(task),
+        writebacks=writebacks,
+        plan=_plan_detail(date, db),
+        notices=notices,
+    )
 
 
 @app.patch(
@@ -1368,6 +1464,7 @@ def toggle_step(
         raise HTTPException(status_code=409, detail=str(e))
 
     auto_checked = False
+    auto_unchecked = False
     if task.steps:
         all_done = all(s.checked for s in task.steps)
         if all_done and not task.checked:
@@ -1375,9 +1472,18 @@ def toggle_step(
             auto_checked = True
         elif not all_done and task.checked and not task.wb:
             task = mdio.toggle_plan_task(date, line)  # 取消父任务（无回写、无撤销）
+            auto_unchecked = True
 
     # 任务已勾、有 src、但还没回写过 → 让前端提示"要不要回写学习路线"，由用户点确认。
     suggest_writeback = bool(task.checked and task.src and not task.wb)
+
+    # 步骤全勾带动的「今日一题」父任务同样要记账；取消则只提示台账保留。
+    notices: list[str] = []
+    if agent.is_reverse_pick(task.title):
+        if auto_checked:
+            notices.append(_record_reverse_done(task.title))
+        elif auto_unchecked:
+            notices.append("已做.xlsx 是追加式台账，取消勾选不会删除完成记录")
 
     return ToggleResult(
         task=_view(task),
@@ -1385,6 +1491,7 @@ def toggle_step(
         plan=_plan_detail(date, db),
         auto_checked=auto_checked,
         suggest_writeback=suggest_writeback,
+        notices=notices,
     )
 
 
@@ -1766,13 +1873,44 @@ def get_chat(session_id: int, db: Session = Depends(get_db)) -> ChatLogOut:
     )
 
 
-@app.post("/api/chat/sessions/{session_id}", response_model=ChatOut, tags=["对话协商"])
-def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -> ChatOut:
-    """问一句，拿到解释 + 一句可选的调整要求 + 它替你做的动作。
+@app.get("/api/chat/sessions/{session_id}/job", response_model=BgJobStatus, tags=["对话协商"])
+def get_chat_job(session_id: int, db: Session = Depends(get_db)) -> BgJobStatus:
+    """这条会话当前 / 最近一次后台回复的状态——页面刷新后靠它续上。
 
-    这里**故意写成同步 def**：agent.call_llm 用的是同步 httpx，写成 async def
-    会把事件循环卡住（连 /api/jobs 轮询和静态文件一起卡）。普通 def 由 FastAPI
-    丢进线程池，天然安全。
+    优先返回在跑的；没有在跑的、但最近一条已完成且没被消费过，也返回它
+    （取走即标记已消费，避免每次刷新都重放一遍动作卡片）。
+    """
+    _load_session(db, session_id)
+    key = f"session:{session_id}"
+    job = bg_jobs.find_running("chat", key) or bg_jobs.find_running("chat_actions", key)
+    if job is None:
+        cands = [
+            j
+            for j in (bg_jobs.latest("chat", key), bg_jobs.latest("chat_actions", key))
+            if j is not None and not j.consumed
+        ]
+        job = max(cands, key=lambda j: j.created_at) if cands else None
+    if job is None:
+        raise HTTPException(status_code=404, detail="这条会话没有进行中的回复")
+    if job.status != "running":
+        bg_jobs.consume(job.id)
+    return BgJobStatus(
+        job_id=job.id,
+        status=job.status,
+        message=job.message,
+        result=job.result,
+        error=job.error,
+    )
+
+
+@app.post("/api/chat/sessions/{session_id}", response_model=JobCreatedOut, tags=["对话协商"])
+def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -> JobCreatedOut:
+    """问一句：先落库用户消息，再起后台 job 跑 agent loop，立即返回 job_id。
+
+    为什么后台化：等模型要十几秒，以前是同步长请求——用户一导航整页重载，
+    fetch 被浏览器掐掉，回复就"看不见"了。现在任务在服务端线程里跑完并落库，
+    页面切走 / 刷新后靠 GET /api/bg-jobs/{id} 或会话 job 查询续上。
+    同会话已有在跑的 job → 直接回旧 id（幂等，不重复烧 token）。
 
     上下文固定取**今天**：会话与日期解耦后，模型看的计划、动作改的计划都是
     今天那份（历史日期只读，前端把输入框锁着）。
@@ -1798,77 +1936,95 @@ def post_chat(session_id: int, payload: ChatIn, db: Session = Depends(get_db)) -
     full_auto = config.agent_full_auto(_llm_active(db))
     if full_auto:
         messages[0]["content"] += "\n\n" + config.AGENT_AUTONOMY_NOTE
+    # 模型配置在请求线程里读好再带进后台：线程不借请求 session（jobs.py 同款纪律）
+    llm = _llm_config(db)
 
-    # 多步 agent loop：模型提议动作→执行→回灌结果→接着决定；弱模型危险动作停下等确认
-    try:
-        done, pending, reply, request = _run_agent_loop(messages, _llm_config(db), db, full_auto)
-    except agent.AgentError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+    def _work() -> dict:
+        wdb = SessionLocal()
+        try:
+            done, pending, reply, request = _run_agent_loop(messages, llm, wdb, full_auto)
+            wdb.add(
+                ChatMessage(
+                    session_id=session_id, day=today, role="assistant",
+                    content=reply, request=request or None,
+                )
+            )
+            _trim_chat(wdb, session_id)
+            wdb.commit()
+            rows = _chat_log(wdb, session_id)
+            return ChatOut(
+                reply=reply,
+                request=request,
+                messages=[_chat_view(m) for m in rows],
+                actions=done,
+                pending=pending,
+            ).model_dump()
+        finally:
+            wdb.close()
 
-    db.add(
-        ChatMessage(
-            session_id=session_id, day=today, role="assistant", content=reply, request=request or None
-        )
-    )
-    _trim_chat(db, session_id)
-    db.commit()
-
-    rows = _chat_log(db, session_id)
-    return ChatOut(
-        reply=reply,
-        request=request,
-        messages=[_chat_view(m) for m in rows],
-        actions=done,
-        pending=pending,
-    )
+    job_id = bg_jobs.start("chat", f"session:{session_id}", _work, message="正在思考回复…")
+    return JobCreatedOut(job_id=job_id)
 
 
 @app.post(
-    "/api/chat/sessions/{session_id}/actions", response_model=ChatActionsOut, tags=["对话协商"]
+    "/api/chat/sessions/{session_id}/actions", response_model=JobCreatedOut, tags=["对话协商"]
 )
 def run_chat_actions(
     session_id: int, payload: ActionRunIn, db: Session = Depends(get_db)
-) -> ChatActionsOut:
+) -> JobCreatedOut:
     """执行用户点确认的危险动作，并让模型再跑一轮收尾（swap 的新题名靠这一步说清）。
 
+    和 post_chat 同理走后台 job：收尾轮也要等模型十几秒，同步请求会被导航掐断。
+    kind 用 chat_actions（和"正在回答"的 chat job 分开，避免去重时把确认执行吞掉）。
     前端回传的 params 不可信，照 parse_actions 再过滤一遍白名单和参数类型；
     动作本身不落库——效果（notes 表 / plans md / 已做台账 / doc_meta）才是真源。
-    确认执行后把真实结果回灌给模型续跑一轮：danger 动作已落地，模型据此给出收尾人话，
-    并把换题后的新每日一题报名字（这一步让 reply 是真值，而不是模型提前瞎猜）。
     """
     _load_session(db, session_id)  # 会话被删了就别再动手，直接 404
     today = date_cls.today().isoformat()
     actions = agent.parse_actions({"actions": [a.model_dump() for a in payload.actions]})
-    executed = [_run_action(a, db) for a in actions]  # 用户确认过的危险动作，现在执行
+    llm = _llm_config(db)
 
-    # 执行完不是终点：回灌真实结果，让模型再跑一轮收尾
-    obs = agent.build_observation([e.model_dump() for e in executed], [])
-    resume_question = (
-        f"{config.AGENT_OBS_HEADER}\n{obs}\n\n"
-        "（上面这些是用户刚点确认、系统已执行的动作。请据此给用户一句收尾，直接说结果——"
-        "尤其 reverse.swap 要把换上的新每日一题报名字；已完成的动作不要重复执行。"
-        "若确实还需要做别的、且需要用户确认的动作再提，否则 actions 给 []。）"
-    )
-    done2: list[ActionView] = []
-    pending2: list[ActionView] = []
-    reply = ""
-    request = ""
-    try:
-        messages = _chat_messages(db, session_id, resume_question, today)
-        done2, pending2, reply, request = _run_agent_loop(messages, _llm_config(db), db)
-    except agent.AgentError:
-        # 收尾轮模型挂了：不动已执行动作的副作用，只是没有收尾人话——如实退化
-        pass
+    def _work() -> dict:
+        wdb = SessionLocal()
+        try:
+            executed = [_run_action(a, wdb) for a in actions]  # 用户确认过的危险动作，现在执行
 
-    if reply:
-        db.add(
-            ChatMessage(
-                session_id=session_id, day=today, role="assistant", content=reply, request=request or None
+            # 执行完不是终点：回灌真实结果，让模型再跑一轮收尾
+            obs = agent.build_observation([e.model_dump() for e in executed], [])
+            resume_question = (
+                f"{config.AGENT_OBS_HEADER}\n{obs}\n\n"
+                "（上面这些是用户刚点确认、系统已执行的动作。请据此给用户一句收尾，直接说结果——"
+                "尤其 reverse.swap 要把换上的新每日一题报名字；已完成的动作不要重复执行。"
+                "若确实还需要做别的、且需要用户确认的动作再提，否则 actions 给 []。）"
             )
-        )
-        _trim_chat(db, session_id)
-        db.commit()
+            done2: list[ActionView] = []
+            pending2: list[ActionView] = []
+            reply = ""
+            request = ""
+            try:
+                messages = _chat_messages(wdb, session_id, resume_question, today)
+                done2, pending2, reply, request = _run_agent_loop(messages, llm, wdb)
+            except agent.AgentError:
+                # 收尾轮模型挂了：不动已执行动作的副作用，只是没有收尾人话——如实退化
+                pass
 
-    return ChatActionsOut(
-        actions=executed + done2, reply=reply, request=request, pending=pending2
+            if reply:
+                wdb.add(
+                    ChatMessage(
+                        session_id=session_id, day=today, role="assistant",
+                        content=reply, request=request or None,
+                    )
+                )
+                _trim_chat(wdb, session_id)
+                wdb.commit()
+
+            return ChatActionsOut(
+                actions=executed + done2, reply=reply, request=request, pending=pending2
+            ).model_dump()
+        finally:
+            wdb.close()
+
+    job_id = bg_jobs.start(
+        "chat_actions", f"session:{session_id}", _work, message="正在执行确认的动作…"
     )
+    return JobCreatedOut(job_id=job_id)

@@ -17,10 +17,15 @@
 全程确定性，可复现——同一天、同一批表，跑一百次都是同一个站，出问题能倒推为什么选了它。
 """
 
+import os
 import re
+import threading
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
+
+# 写台账串行化：勾选/回填可能并发触发，两个线程同时 load→append→save 会互相覆盖丢行。
+_DONE_WRITE_LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- 纯规则（可单测、无 IO）
 
@@ -50,6 +55,31 @@ def norm_url(u: str | None) -> str:
         return ""
     p = urlsplit(str(u).strip())
     return (p.netloc or "").lower() + (p.path or "").rstrip("/")
+
+
+def parse_pick_title(title: str | None) -> dict | None:
+    """从「今日一题」标题里解析出站名/难度/算法/网址。
+
+    标题格式（agent.py 里拼的）：
+        今日一题·图虫网｜简单1｜RSA加盐（密码）｜https://tuchong.com/community
+    从右往左拆三刀，站名里就算有「｜」也不会把网址切错。
+    不是今日一题、或格式不完整 → 返回 None（调用方按“不记账”处理，别抛错）。
+    """
+    s = (title or "").strip()
+    prefix = "今日一题·"
+    if not s.startswith(prefix):
+        return None
+    try:
+        rest, url = s.rsplit("｜", 1)
+        rest, algo = rest.rsplit("｜", 1)
+        name_part, diff = rest.rsplit("｜", 1)
+    except ValueError:
+        return None
+    name = name_part[len(prefix):].strip()
+    url = url.strip()
+    if not name or not url.lower().startswith(("http://", "https://")):
+        return None
+    return {"name": name, "diff": diff.strip(), "algo": algo.strip(), "url": url}
 
 
 def diff_band(d: str | None) -> str:
@@ -141,27 +171,36 @@ def load_done(path: Path) -> list[dict]:
 # ---------------------------------------------------------------- 选题主逻辑（吃数据，不做 IO）
 
 def pick_from(catalog: list[dict], done: list[dict], today: date,
-              rotation_n: int = 3) -> dict:
+              rotation_n: int = 3, extra_done_urls: set[str] | None = None) -> dict:
     """确定性选题。输入两张表已加载的数据 + 日期，输出 {picked, hit_rules, reason}。
 
+    extra_done_urls：历史计划里已勾选的「今日一题」网址（norm_url 规范化后的集合）。
+    选题器原先只认 已做.xlsx，勾了计划但没写进台账的题会被反复安排；这里并入排除集，
+    即使 Excel 被占用、台账没写成功，也不会再推同一题。
     picked=None 时 reason 说明为什么（一般是待做表刷空了）。
     """
     hit: list[str] = []
-    done_urls = {norm_url(e["url"]) for e in done}
+    xlsx_done = {norm_url(e["url"]) for e in done}
+    hist_done = set(extra_done_urls or ())
 
-    # 1. 候选 = 待做 − 已开坑 − 已做
+    # 1. 候选 = 待做 − 已开坑 − 已做（xlsx）− 历史已勾（计划文件）
     avail: list[dict] = []
-    n_local = n_done = 0
+    n_local = n_done = n_hist = 0
     for r in catalog:
         if r["local_path"]:
             n_local += 1
             continue
-        if norm_url(r["url"]) in done_urls:
+        key = norm_url(r["url"])
+        if key in xlsx_done:
             n_done += 1
             continue
+        if key in hist_done:
+            n_hist += 1
+            continue
         avail.append(r)
+    hist_note = f"、历史已勾 {n_hist}" if n_hist else ""
     hit.append(
-        f"待做 {len(catalog)} 条 → 排除已开坑 {n_local}、已做 {n_done} → 候选 {len(avail)}"
+        f"待做 {len(catalog)} 条 → 排除已开坑 {n_local}、已做 {n_done}{hist_note} → 候选 {len(avail)}"
     )
     if not avail:
         return {"picked": None, "hit_rules": hit,
@@ -226,9 +265,12 @@ def _maybe_prefer_backfill(tier: list[dict], done: list[dict], hit: list[str]) -
 # ---------------------------------------------------------------- IO 封装：选题 + 回写
 
 def pick_daily(today: date, catalog_path: Path, done_path: Path,
-               rotation_n: int = 3) -> dict:
-    """从真实两张表选今天的题。"""
-    return pick_from(load_catalog(catalog_path), load_done(done_path), today, rotation_n)
+               rotation_n: int = 3, extra_done_urls: set[str] | None = None) -> dict:
+    """从真实两张表选今天的题；extra_done_urls 来自历史计划勾选（见 pick_from）。"""
+    return pick_from(
+        load_catalog(catalog_path), load_done(done_path), today,
+        rotation_n, extra_done_urls=extra_done_urls,
+    )
 
 
 class DoneLocked(Exception):
@@ -250,6 +292,68 @@ def find_catalog_site(catalog_path: Path, query: str) -> dict | None:
     return None
 
 
+def _check_done_lock(done_path: Path) -> None:
+    """Excel 打开时会留一个 ~$ 锁文件；此时写它会被覆盖或报 PermissionError。"""
+    lock = done_path.parent / f"~${done_path.name}"
+    if lock.exists():
+        raise DoneLocked(f"{done_path.name} 正被 Excel 打开，请先关闭再写（检测到锁文件 {lock.name}）")
+
+
+def _save_done_workbook(wb, done_path: Path) -> None:
+    """台账原子落盘：写同目录临时文件 → os.replace。写一半被 kill 也不会毁原表。"""
+    tmp = done_path.with_name(f"{done_path.stem}.tmp{done_path.suffix}")
+    try:
+        wb.save(tmp)
+    except Exception:
+        tmp.unlink(missing_ok=True)  # 自己刚建的临时文件，失败就清掉
+        raise
+    os.replace(tmp, done_path)
+
+
+def record_done(done_path: Path, catalog_path: Path | None = None, *,
+                url: str, name: str = "", diff: str = "", algo: str = "") -> str:
+    """把一道已完成的「今日一题」追加进 已做.xlsx，返回 "written" / "exists"。
+
+    - 按规范化网址去重：同一站做过多次也只记一行。
+    - 能查到题库就用题库补齐名称/难度/算法（标题里的算法会被截断成 `…`）。
+    - 备注追加【选题】标记，供将来的家族轮换统计认行。
+    - 写前查 ~$ 锁；Excel 开着抛 DoneLocked，由调用方转成页面提示。
+    """
+    import openpyxl
+
+    done_path = Path(done_path)
+    if not (url or "").strip():
+        raise ValueError("url 不能为空")
+    if not done_path.exists():
+        raise FileNotFoundError(f"已做台账不存在：{done_path}")
+
+    _check_done_lock(done_path)
+    with _DONE_WRITE_LOCK:
+        _check_done_lock(done_path)  # 等锁期间 Excel 可能刚被打开
+        existing = {norm_url(e["url"]) for e in load_done(done_path)}
+        if norm_url(url) in existing:
+            return "exists"
+
+        if catalog_path is not None:
+            try:
+                site = find_catalog_site(Path(catalog_path), url)
+            except Exception:
+                site = None  # 题库读不了不该阻断记账，下面用标题里解析出的值兜底
+            if site:
+                name = site["name"] or name
+                diff = site["diff"] or diff
+                algo = site["algo"] or algo
+
+        note = f"{algo}【选题】".strip() if algo else "【选题】"
+        wb = openpyxl.load_workbook(done_path)
+        try:
+            wb.active.append([url, name, diff, note, "完成", None, None])
+            _save_done_workbook(wb, done_path)
+        finally:
+            wb.close()
+    return "written"
+
+
 def record_block(done_path: Path, *, url: str, name: str,
                  difficulty: str = "", algo: str = "") -> None:
     """往 已做.xlsx 追加一条【屏蔽】行，让该站从此不进每日一题候选（候选=待做−已做）。
@@ -259,16 +363,18 @@ def record_block(done_path: Path, *, url: str, name: str,
     """
     import openpyxl
 
-    lock = done_path.parent / f"~${done_path.name}"
-    if lock.exists():
-        raise DoneLocked(f"{done_path.name} 正被 Excel 打开，请先关闭再屏蔽（检测到锁文件 {lock.name}）")
-
-    wb = openpyxl.load_workbook(done_path)
-    ws = wb.active
-    note = f"{algo}【屏蔽】".strip() if algo else "【屏蔽】"
-    ws.append([url, name, difficulty, note, "未做·站点屏蔽", "", ""])
-    wb.save(done_path)
-    wb.close()
+    done_path = Path(done_path)
+    _check_done_lock(done_path)
+    with _DONE_WRITE_LOCK:
+        _check_done_lock(done_path)
+        wb = openpyxl.load_workbook(done_path)
+        try:
+            ws = wb.active
+            note = f"{algo}【屏蔽】".strip() if algo else "【屏蔽】"
+            ws.append([url, name, difficulty, note, "未做·站点屏蔽", "", ""])
+            _save_done_workbook(wb, done_path)
+        finally:
+            wb.close()
 
 
 # ---------------------------------------------------------------- 自测

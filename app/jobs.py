@@ -41,6 +41,16 @@ def is_running(day: str) -> bool:
         return any(j.date == day and j.status == "running" for j in _jobs.values())
 
 
+def find_running_job_id(day: str) -> str | None:
+    """某天正在跑的生成 job id。页面切走又切回来时靠它续上轮询。"""
+    with _lock:
+        _cleanup()
+        for j in sorted(_jobs.values(), key=lambda x: x.created_at, reverse=True):
+            if j.date == day and j.status == "running":
+                return j.id
+    return None
+
+
 def get_job(job_id: str) -> JobInfo | None:
     """取 job 状态，顺便清理超过 1 小时的旧 job，防止内存无限增长。"""
     with _lock:

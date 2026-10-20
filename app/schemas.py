@@ -291,6 +291,8 @@ class ToggleResult(BaseModel):
     auto_checked: bool = False
     # 父任务已勾、有 src、但还没回写过 → 前端提示"要不要回写学习路线"，由用户点确认。
     suggest_writeback: bool = False
+    # 勾选「今日一题」时的记账结果（写成功/台账已有/Excel 占用/取消勾选保留台账）。
+    notices: list[str] = []
 
 
 # ---------------------------------------------------------------- 异步生成
@@ -314,6 +316,27 @@ class JobStatus(BaseModel):
     total_steps: int | None = None
     message: str | None = None
     result: dict | None = None
+
+
+class BgJobStatus(BaseModel):
+    """聊天 / 拆解后台任务的状态（app/bg_jobs 注册表）。"""
+
+    job_id: str
+    status: str  # running / done / error
+    message: str = ""
+    result: dict | None = None
+    error: str | None = None
+
+
+class StepsJobOut(BaseModel):
+    """某条任务正在跑的拆解 job（刷新后恢复"解析中"用）。"""
+
+    job_id: str
+    line: int
+
+
+class StepsJobsRunningOut(BaseModel):
+    jobs: list[StepsJobOut]
 
 
 # ---------------------------------------------------------------- 对话协商

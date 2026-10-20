@@ -534,16 +534,20 @@ def set_plan_steps(day: str, line: int, steps: list[str]) -> None:
         end += 1
 
     # 旧步骤里已经勾掉的，文字一样的就在新步骤上保住这个勾：重新拆解往往只是改措辞，
-    # 不该把你辛苦勾掉的进度清零。对不上的当新步骤，从 `- [ ]` 开始。
+    # 不该把你辛苦勾掉的进度清零。对不上的当新步骤。
     done: set[str] = set()
     for l in lines[start:end]:
         sm = RE_PLAN_STEP.match(l)
         if sm and (sm.group("mark") or "").lower() == "x":
             done.add(sm.group("text").strip())
 
+    # 父任务已经勾了 → 新拆出来的步骤默认也算完成，和“勾大任务会勾满小步骤”保持一致。
+    # 父任务没勾 → 新步骤从 [ ] 开始，只保留文字相同的旧勾选。
+    parent_checked = (RE_PLAN_TASK.match(lines[line - 1]).group("mark") or "").lower() == "x"
+
     # 保留理由行（非步骤的续行），步骤整段换成新的
     keep = [l for l in lines[start:end] if not RE_PLAN_STEP.match(l)]
-    new = [f"  - [{'x' if s in done else ' '}] {s}" for s in steps]
+    new = [f"  - [{'x' if (parent_checked or s in done) else ' '}] {s}" for s in steps]
     lines[start:end] = keep + new
     _atomic_write(plan_path(day), "\n".join(lines) + "\n")
 

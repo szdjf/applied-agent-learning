@@ -1213,15 +1213,42 @@ REVERSE_PICK_MARK = "今日一题"
 REVERSE_PICK_REASON_MARK = "选题依据"
 
 
+def is_reverse_pick(title: str | None) -> bool:
+    """这条任务是不是每天自动生成的「今日一题」（靠固定前缀认）。"""
+    return (title or "").strip().startswith(REVERSE_PICK_MARK)
+
+
+def reverse_done_urls_from_plans() -> set[str]:
+    """扫今天及以前的计划，收集已勾选「今日一题」的网址（norm_url 规范化）。
+
+    为什么需要它：选题器只认 已做.xlsx。万一勾选时 Excel 正开着、台账没写成，
+    下一轮生成还会把同一题推出来。计划文件的勾选态是第二份完成证据，
+    并进排除集后双保险；重新生成当天计划时，今天已勾的题也会被认出来。
+    """
+    cutoff = date.today().isoformat()
+    urls: set[str] = set()
+    for day in mdio.list_plan_dates():
+        if day > cutoff:
+            continue
+        for t in mdio.parse_plan(mdio.read_plan(day) or ""):
+            if not t.checked or not is_reverse_pick(t.title):
+                continue
+            info = reverse_pick.parse_pick_title(t.title)
+            if info:
+                urls.add(reverse_pick.norm_url(info["url"]))
+    return urls
+
+
 def _reverse_pick_candidate(target_day: str) -> Candidate | None:
     """升级 B：算出目标日的"今日一题"，包成一条 src=None 的合成候选。
 
     src=None 是刻意的：这条不是路线文档里的某个里程碑，而是每天重复的练手题，
-    勾它不该回写去把路线里那一行永久划掉。完成与否由 已做.xlsx 台账单独记。
+    勾它不该回写去把路线里那一行永久划掉。完成记录由 已做.xlsx 台账 + 计划勾选态共同承担。
     取不到候选（题库刷空）返回 None，由调用方给中文警告。
     """
     res = reverse_pick.pick_daily(
-        _day_from_str(target_day), config.REVERSE_CATALOG_PATH, config.REVERSE_DONE_PATH
+        _day_from_str(target_day), config.REVERSE_CATALOG_PATH, config.REVERSE_DONE_PATH,
+        extra_done_urls=reverse_done_urls_from_plans(),
     )
     p = res["picked"]
     if not p:

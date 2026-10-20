@@ -45,9 +45,16 @@
 
 /* ------------------------------------------------------------------ 背景 */
 
+/* 滚动条槽常驻：不然素材页（内容短、不出滚动条）和其他页（出滚动条）之间
+   可视宽度差一整个滚动条，居中容器会横向平移 ~8px，切导航时肉眼能看见抖。 */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   min-height: 100vh;
   margin: 0;
+  padding-inline: 24px; /* 单容器体系里唯一的外留白来源，容器自己不再加左右 padding */
   color: var(--ink);
   background-color: #4a3626;
   background-image: linear-gradient(140deg, #7d5c40 0%, #a87a4e 55%, #c28452 100%);
@@ -249,6 +256,9 @@ body[data-bg="usage"] {
   padding: 0.75rem 1rem;
 }
 
+/* 注：这里曾按 Kimi 建议把日期条/生成条限到 1080 居中（"内容窄于框架"的版式手法），
+   用户实测判定"不等长"，已撤销——本页所有玻璃块一律同宽同边界。 */
+
 .day-main {
   text-align: center;
   line-height: 1.25;
@@ -369,9 +379,10 @@ body[data-bg="usage"] {
 
 .task-row {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-start; /* 标题两行兜底时，复选框顶对齐而不是垂直居中（Kimi 裁定） */
   gap: 0.6rem;
-  padding: 0.6rem 0.7rem;
+  column-gap: 16px;
+  padding: 14px 20px; /* 版心放宽到 1320，行内边距同步加大，别显得贴边 */
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
@@ -388,8 +399,16 @@ body[data-bg="usage"] {
 }
 
 .task-title {
-  font-size: 0.92rem;
-  line-height: 1.5;
+  /* 标题不截断：题目+算法+URL 都是要看的信息（Kimi 三轮裁定）。
+     两行是兜底——1320 版心下最长那条一行放得下；窄窗口才折到第二行。
+     inline-box 同时保住"hover 虚线只包文字宽度"的老细节（原 inline-block 的作用）。 */
+  display: -webkit-inline-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere; /* URL 是长不可断 token，不限死会把 flex 行顶穿 */
+  font-size: 15.5px;
+  line-height: 1.55;
 }
 
 .is-done .task-title {
@@ -399,9 +418,10 @@ body[data-bg="usage"] {
 }
 
 .task-meta {
+  margin-top: 4px; /* 标题在上、meta 在下的纵向扫读（Kimi：不右收拢，保持辅助信息层级） */
   font-family: var(--font-num);
-  font-size: 0.76rem;
-  color: var(--ink-soft);
+  font-size: 12.5px;
+  color: rgba(59, 47, 39, 0.62);
   font-variant-numeric: tabular-nums;
 }
 
@@ -412,7 +432,8 @@ body[data-bg="usage"] {
 
 /* 任务标题可点：点一下展开"这条具体怎么做"的拆解步骤 */
 .task-title.can-break {
-  display: inline-block; /* 让 hover 的虚线下划线只包住文字宽度，不拉满整行 */
+  /* 必须和 .task-title 用同一个 display：写 inline-block 会把上面的 line-clamp 覆盖掉 */
+  display: -webkit-inline-box;
   cursor: pointer;
 }
 
@@ -528,6 +549,21 @@ body[data-bg="usage"] {
   border-radius: 6px;
   background: rgba(146, 64, 14, 0.14);
   color: #8a4b12;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+/* 自动任务标记（Kimi 裁定用橄榄绿）：陶土橙是全站主行动色（设为当前 / 当前使用中徽章），
+   标签再用橙会和它抢层级，分不清"状态"和"元信息"。几何沿用 .orphan-tag 的 6px 圆角与字号，
+   保持和旁边"手动"标签同一套微排版。 */
+.pick-tag {
+  display: inline-block;
+  padding: 0.06rem 0.4rem;
+  margin-right: 0.3rem;
+  border-radius: 6px;
+  background: rgba(110, 127, 78, 0.14);
+  border: 1px solid rgba(110, 127, 78, 0.22);
+  color: #55643c;
   font-size: 0.72rem;
   font-weight: 600;
 }
@@ -958,10 +994,16 @@ code.path {
      1) 样式只有一处来源（项目约定）；
      2) 行内样式权重太高，抽屉展开时覆盖不掉它。 */
 .page-wrap {
-  --page-pad: 12px; /* 与 Bootstrap 容器的左右内边距一致，关着抽屉时视觉不变 */
-  max-width: min(1120px, 94vw);
-  padding-left: var(--page-pad);
-  padding-right: var(--page-pad);
+  /* 单容器版心（Kimi 裁定）：左右留白只由 body 的 24px 提供，容器自己不再加 padding。
+     这样 topbar、iframe、子页卡片全部落在同两条竖线上——"等长"的定义就是：
+     凡是有背景/边框/阴影的元素，左右边界必须重合；透明包裹层（Bootstrap .row 负边距）不算。
+     版心上限 1320 → 1440：大屏两侧留白从 365px 收到 305px，不再显得顶栏浮在空中。
+     这里刻意不用 Kimi 给的 94vw：vw 含滚动条宽度，父页滚动条一出现整体就平移 8px
+     （实测素材页 topbar 48→1488，其他页 40→1480）。用 width:100% + max-width 彻底不吃滚动条。 */
+  max-width: 1440px;
+  width: 100%;
+  padding-left: 0;
+  padding-right: 0;
 }
 
 /* 抽屉展开：主体让位、右边缘始终紧跟抽屉左缘（恒定 12px 缝）。
@@ -970,7 +1012,6 @@ code.path {
    必须一起改 width——Bootstrap 的 .container 写死了 width:100%，
    只加右边距的话会往右溢出整条抽屉的宽度，页面冒出横向滚动条。 */
 body.chat-open .page-wrap {
-  --page-pad: 28px;
   width: auto;
   max-width: none;
   margin-right: calc(var(--dock-w) + 24px);
@@ -1001,7 +1042,6 @@ body.chat-was-open .page-wrap {
 @media (max-width: 1120px) {
   body.chat-open .page-wrap,
   body.chat-was-open .page-wrap {
-    --page-pad: 12px;
     margin-right: 0;
     animation: none;
   }
@@ -1024,6 +1064,26 @@ body.chat-was-open .page-wrap {
   body.chat-open .task-title  { font-size: 1.02rem; }
   body.chat-open .task-meta   { font-size: 0.82rem; }
   body.chat-open .empty-state { padding: 2rem 1rem; }
+}
+
+/* ------------------------------------------------------- 外壳嵌入区（M1） */
+
+/* 学习素材 / 模型配置 / Token 用量装进这个同源 iframe，与 #planContent 互斥显示。
+   高度由父页按内容自适应（fitFrameHeight），避免出现内部滚动条；
+   背景透明，壁纸由外壳统一持有（子页 topbar / 背景层由父页注入样式隐藏）。 */
+#embedHost {
+  min-height: 40vh;
+  /* 不加任何外扩：iframe 边界 = 容器边界 = topbar 边界。
+     之前 -12px 外扩是为了补子页 gutter，但它让 iframe 文档比 topbar 宽 24px，
+     卡片 hover 位移/阴影一溢出就暴露不齐线（Kimi 判为"放大器"，删）。
+     子页那 12px gutter 改由 embed-fix 里 padding-inline:0 归零。 */
+}
+#pageFrame {
+  display: block;
+  width: 100%;
+  border: 0;
+  min-height: 60vh;
+  background: transparent;
 }
 
 /* ------------------------------------------------------- 对话侧边栏 */
@@ -1115,6 +1175,59 @@ body.chat-open .chat-dock.chat-enter > .chat-foot {
 @keyframes dock-in-reduced {
   from { transform: translateX(calc(100% + 24px)); opacity: 0; }
   to   { transform: translateX(0); opacity: 1; }
+}
+
+/* ---------------------------------- 后台状态点（挂在顶栏按钮上） */
+
+/* 原方案是右缘一条"讨论"竖条，用户判定和顶栏【和 Agent 讨论】按钮重复，已删。
+   状态点改挂到那个按钮右上角：暖金呼吸=后台还在跑；橄榄绿=有回复没看；隐藏=空闲。
+   按钮本来就能开抽屉，不再多一个入口。 */
+#chatToggle { position: relative; }
+#dockDot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #d9a03c;
+  box-shadow: 0 0 0 2px rgba(255, 251, 243, 0.7);
+  animation: dock-dot-breathe 2.4s ease-in-out infinite;
+}
+#dockDot.done { background: var(--c-review); animation: none; }
+/* 抽屉开着时人就在看对话，状态点没有意义，直接藏起来 */
+body.chat-open #dockDot { display: none !important; }
+#chatToggle.pop { animation: btn-pop 0.3s ease; }
+@keyframes dock-dot-breathe { 50% { opacity: 0.45; } }
+@keyframes btn-pop {
+  0%, 100% { transform: translateY(0); }
+  40%      { transform: translateY(-2px); }
+}
+
+/* 窄屏（<900px）：抽屉改底部 sheet，横向滑入换成纵向 */
+@media (max-width: 900px) {
+  .chat-dock {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    height: 78vh;
+    border-radius: 20px 20px 0 0;
+    transform: translateY(calc(100% + 24px));
+  }
+  body.chat-open .chat-dock { animation-name: dock-in-up; }
+  body.chat-was-open .chat-dock { animation-name: dock-out-up; }
+}
+@keyframes dock-in-up {
+  from { transform: translateY(calc(100% + 24px)); opacity: 0; }
+  40%  { opacity: 1; }
+  to   { transform: translateY(0); opacity: 1; }
+}
+@keyframes dock-out-up {
+  from { transform: translateY(0); opacity: 1; }
+  70%  { opacity: 0; }
+  to   { transform: translateY(calc(100% + 24px)); opacity: 0; }
 }
 
 .chat-head {

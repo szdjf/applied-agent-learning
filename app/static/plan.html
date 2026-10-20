@@ -11,7 +11,7 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.32" rel="stylesheet" />
+    <link href="/static/style.css?v=1.42" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
@@ -23,10 +23,15 @@
         <a class="btn btn-sm btn-outline-secondary ms-2" id="modelBtn" href="/providers"
            title="去模型配置页">模型</a>
         <button class="btn btn-sm btn-outline-primary ms-2" id="chatToggle" onclick="toggleChat()">
-          和 Agent 讨论
+          <!-- 文字单独包一层：toggleChat 要改文案，直接写 button.textContent 会把状态点一起抹掉 -->
+          <span id="chatToggleLabel">和 Agent 讨论</span>
+          <span class="dot" id="dockDot" hidden></span>
         </button>
       </div>
 
+      <!-- 外壳模式：今日计划本体。切到其他页时整块隐藏但从不卸载——
+           聊天、拆解、生成轮询都活在这个页面里，切页天然不断。 -->
+      <div id="planContent">
       <!-- 日期导航 -->
       <div class="glass-card day-nav rise mb-3" style="--i: 1">
         <button class="btn btn-sm btn-outline-secondary" onclick="shiftDay(-1)">
@@ -111,6 +116,14 @@
 
       <div class="caption text-end" style="opacity: 0.85">
         <span id="fileHint"></span>
+      </div>
+      </div><!-- /#planContent -->
+
+      <!-- 外壳嵌入区：学习素材/模型配置/Token 用量装进这个同源 iframe。
+           子页自己的 topbar 由父页注入样式隐藏，导航/聊天始终留在外壳这一层。
+           scrolling="no" + 注入 overflow:hidden 双保险，防 iframe 自带滚动条闪现。 -->
+      <div id="embedHost" hidden>
+        <iframe id="pageFrame" title="内嵌页面" scrolling="no"></iframe>
       </div>
     </div>
 
@@ -218,12 +231,247 @@
       </div>
     </div>
 
+    <!-- 后台状态点挂在顶栏【和 Agent 讨论】按钮右上角（右缘"讨论"竖条已删——
+         和这个按钮功能重复）。暖金呼吸=还在跑，橄榄绿=有回复没看。 -->
+    <span id="dockAnnounce" class="visually-hidden" aria-live="polite"></span>
+
     <!-- api.js 带 ?v= 和 style.css 同规矩：改了 api.js 就把版本往上加一位，
          否则浏览器拿缓存里的旧 JS，改了像没改 -->
     <script src="/static/api.js?v=1.23"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
       renderNav("plan");
+
+      // ---------------------------------------------------------- 外壳路由（M1）
+      /* 导航不再整页跳转：今日计划本体永远活着（聊天/拆解/生成轮询都在这一层），
+         其他三页装进同源 iframe。hash 记当前页，F5 / 前进后退都能回到同一页。
+         子页自己的 topbar 在这里注入样式隐藏，避免出现双导航。 */
+      const PAGES = { plan: "/", materials: "/materials", providers: "/providers", usage: "/usage" };
+      let embedKey = null; // iframe 里当前装的是哪页（null = 今日计划）
+
+      function hashKey() {
+        const k = (location.hash || "").replace(/^#/, "");
+        return PAGES[k] ? k : "plan";
+      }
+
+      function fitFrameHeight() {
+        /* iframe 高度 = 内容高度，滚动条交回外层窗口（只留一根贴窗边的）。
+           为什么不让 iframe 自己滚：它的滚动条落在居中容器的右边缘，像一根大棒子杵在页面中间。
+           防反馈循环：子页里 62vh 的滚动列表会跟着 iframe 变高，注入样式已把它们改成
+           clamp(320px, 52vh, 420px)——上限 420 封住增长（见 embed-fix）。 */
+        const frame = document.getElementById("pageFrame");
+        try {
+          const doc = frame.contentDocument;
+          if (!doc || !doc.documentElement) return;
+          const h = Math.max(
+            doc.documentElement.scrollHeight,
+            doc.body ? doc.body.scrollHeight : 0
+          );
+          if (h > 0) frame.style.height = Math.min(Math.max(h, 320), 20000) + "px";
+        } catch (e) {
+          /* 还没加载完：load 后还会再量 */
+        }
+      }
+
+      function onFrameLoaded() {
+        const frame = document.getElementById("pageFrame");
+        if (!frame.dataset.loadedKey) return; // 清回 about:blank 时也会触发 load
+        let doc;
+        try {
+          doc = frame.contentDocument;
+        } catch (e) {
+          return;
+        }
+        if (!doc || !doc.body) return;
+        if (!doc.getElementById("embed-fix")) {
+          const st = doc.createElement("style");
+          st.id = "embed-fix";
+          st.textContent = `
+            .topbar { display: none !important; }
+            body { background: transparent !important; }
+            body::before, body::after { display: none !important; }
+            /* 子页与外壳共用一份 style.css，body 的 24px 留白只属于外壳；
+               嵌进来必须由外壳负责，否则整页卡片内缩 24px（实测踩过）。
+               scrollbar-gutter 同理：外壳常驻槽位防切页平移，子页不滚动，
+               留着会白占 15px 让卡片右缘对不齐（实测 firstCard 40→1465）。 */
+            body { padding-inline: 0 !important; }
+            html { scrollbar-gutter: auto !important; }
+            /* 剥夺子页自己的"版心决策权"（Kimi 裁定）：Bootstrap .container 的档位表会让
+               同一页面独立访问 1320、嵌进来 1140（用户看到的"其他页变窄"）。
+               版心与左右留白全部交给外壳：子页容器 = iframe 宽 = topbar 宽。
+               padding-inline 归零后卡片正好贴住 iframe 边缘；.row 的 -8px 负边距是透明
+               包裹层，按"等长"定义不算边界（外壳那边也不再做任何外扩补偿）。 */
+            .container {
+              padding-top: 1rem !important;
+              max-width: none !important;
+              width: 100% !important;
+              padding-inline: 0 !important;
+            }
+            /* 滚动交给外层窗口：iframe 自己不出滚动条，免得一根棒子杵在容器右缘 */
+            html, body { overflow: hidden !important; }
+            /* 素材页两个列表原来是行内 62vh：iframe 变高它们就变高，反馈循环爆长度。
+               Kimi 给的判据——装得下 N 个完整条目 + 半个"还有下文"的暗示，且不超首屏 60%；
+               用 clamp 而不是钉死，小屏笔记本上不会把列表挤出屏幕。上限 420 天然断掉循环。 */
+            #noteList, #docList {
+              max-height: clamp(320px, 52vh, 420px) !important;
+              overflow-y: auto !important;
+              scrollbar-width: thin;
+              scrollbar-color: rgba(194, 96, 62, 0.35) transparent;
+            }
+            #noteList::-webkit-scrollbar, #docList::-webkit-scrollbar { width: 6px; }
+            #noteList::-webkit-scrollbar-thumb, #docList::-webkit-scrollbar-thumb {
+              background: rgba(194, 96, 62, 0.35);
+              border-radius: 3px;
+            }
+          `;
+          doc.head.appendChild(st);
+        }
+        // 壁纸上移到外壳：外壳按子页的 data-bg 换背景，iframe 自身透明
+        document.body.dataset.bg = doc.body.dataset.bg || "plan";
+        // 子页内部跳转（如 usage 的【配置模型】）→ 同步外壳的 hash 与导航高亮
+        try {
+          const p = new URL(frame.contentWindow.location.href).pathname;
+          const key = Object.keys(PAGES).find((k) => k !== "plan" && PAGES[k] === p);
+          if (key && key !== embedKey) {
+            embedKey = key;
+            history.replaceState(null, "", "#" + key);
+            renderNav(key);
+          }
+        } catch (e) {
+          /* ignore */
+        }
+        fitFrameHeight();
+        setTimeout(fitFrameHeight, 300); // 字体/图片晚到再量一次
+        // 内容是异步拉的（文档列表、用量图表），装完会变高 → 盯着 body 重测
+        if (frame._ro) frame._ro.disconnect();
+        if (window.ResizeObserver) {
+          frame._ro = new ResizeObserver(() => fitFrameHeight());
+          try {
+            frame._ro.observe(doc.body);
+          } catch (e) {
+            /* ignore */
+          }
+        }
+      }
+
+      function openPage(key) {
+        const content = document.getElementById("planContent");
+        const host = document.getElementById("embedHost");
+        const frame = document.getElementById("pageFrame");
+        if (key === "plan") {
+          content.hidden = false;
+          host.hidden = true;
+          if (frame._ro) {
+            frame._ro.disconnect();
+            frame._ro = null;
+          }
+          if (frame.dataset.loadedKey) {
+            frame.dataset.loadedKey = "";
+            frame.src = "about:blank";
+          }
+          embedKey = null;
+          document.body.dataset.bg = "plan";
+        } else {
+          content.hidden = true;
+          host.hidden = false;
+          if (frame.dataset.loadedKey !== key) {
+            frame.dataset.loadedKey = key;
+            frame.src = PAGES[key] + "?embed=1";
+          }
+          embedKey = key;
+        }
+        window.scrollTo(0, 0); // 切页后滚回顶部：iframe 高度按文档坐标算，残留滚动位置会让视觉错位
+        renderNav(key);
+      }
+
+      function goPage(key) {
+        history.pushState(null, "", key === "plan" ? location.pathname : "#" + key);
+        openPage(key);
+      }
+
+      document.getElementById("pageFrame").addEventListener("load", onFrameLoaded);
+      document.getElementById("nav").addEventListener("click", (e) => {
+        const a = e.target.closest("a.nav-link");
+        if (!a) return;
+        e.preventDefault();
+        const href = a.getAttribute("href");
+        const key = Object.keys(PAGES).find((k) => PAGES[k] === href);
+        goPage(key || "plan");
+      });
+      document.getElementById("modelBtn").addEventListener("click", (e) => {
+        e.preventDefault();
+        goPage("providers");
+      });
+      window.addEventListener("popstate", () => openPage(hashKey()));
+      window.addEventListener("hashchange", () => openPage(hashKey()));
+      window.addEventListener("resize", () => {
+        if (embedKey) fitFrameHeight(); // 窗口变化 → 子页重排 → 高度要重测
+      });
+
+      // ------------------------------------------------------ 抽屉状态点（M2）
+      /* 后台有没有活：聊天发送中 / 拆解进行中 / 生成轮询中 都算一个。
+         竖条状态点：暖金呼吸=还在跑；橄榄绿+轻抬=跑完了但抽屉是收起的（新回复没看）；
+         开着抽屉时不提示——人就在看，别抖机灵。 */
+      let bgBusy = 0;
+      let dockUnread = false;
+
+      function updateDockStatus() {
+        const dot = document.getElementById("dockDot");
+        if (bgBusy > 0) {
+          dot.hidden = false;
+          dot.classList.remove("done");
+        } else if (dockUnread) {
+          dot.hidden = false;
+          dot.classList.add("done");
+        } else {
+          dot.hidden = true;
+          dot.classList.remove("done");
+        }
+      }
+
+      function markDockUnread(text) {
+        /* 只负责"有新结果且抽屉收着"的提示；busy 计数由调用方自己配平
+           （dockBusyStart / dockBusyDone 成对出现），这里不越权减。 */
+        if (document.body.classList.contains("chat-open")) return;
+        dockUnread = true;
+        updateDockStatus();
+        const btn = document.getElementById("chatToggle");
+        btn.classList.remove("pop");
+        void btn.offsetWidth; // 重启动画
+        btn.classList.add("pop");
+        document.getElementById("dockAnnounce").textContent = text || "Agent 有新回复";
+      }
+
+      function dockBusyStart() {
+        bgBusy += 1;
+        updateDockStatus();
+      }
+      function dockBusyDone() {
+        bgBusy = Math.max(0, bgBusy - 1);
+        updateDockStatus();
+      }
+
+      /* 轮询后台 job（聊天 / 拆解）。每 1.5 秒问一次，最长等 5 分钟——
+         单次 GET 很快，慢的是任务本身，轮询请求不会超时。 */
+      async function pollBgJob(jobId) {
+        const deadline = Date.now() + 300000;
+        for (;;) {
+          const st = await apiGet(`/api/bg-jobs/${jobId}`);
+          if (st.status !== "running") return st;
+          if (Date.now() > deadline) throw new Error("任务还在跑，但等得太久了，稍后刷新看结果");
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+
+      // Esc 收起抽屉，焦点回到顶栏按钮；Bootstrap 弹窗开着时让给弹窗自己处理
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (document.querySelector(".modal.show")) return;
+        if (document.body.classList.contains("chat-open")) {
+          toggleChat(false);
+          document.getElementById("chatToggle").focus();
+        }
+      });
 
       const addModal = () => bootstrap.Modal.getOrCreateInstance("#addModal");
 
@@ -265,6 +513,8 @@
         day = fmt(new Date());
         await load();
         await loadModel();
+        openPage(hashKey()); // 外壳路由：F5 / 直接带 #materials 进来时恢复到对应页
+        resumeRunningJobs(); // 续上刷新前就在跑的生成 / 拆解任务
       }
 
       // ---------------------------------------------------------- 方向下拉
@@ -453,8 +703,14 @@
               ${
                 t.src
                   ? ""
-                  : `<div class="task-note"><span class="orphan-tag">手动</span>
-                       无来源，不参与自动回写；重新生成会被覆盖</div>`
+                  : t.title.startsWith("今日一题")
+                    ? `<div class="task-note"><span class="pick-tag">自动选题</span>
+                         完成后自动记入 已做.xlsx</div>`
+                    : t.task_type === "复习"
+                      ? `<div class="task-note"><span class="pick-tag">自动复习</span>
+                           从最近完成记录里挑的防遗忘任务</div>`
+                      : `<div class="task-note"><span class="orphan-tag">手动</span>
+                           无来源，不参与自动回写；重新生成会被覆盖</div>`
               }
               ${t.reason ? `<div class="task-note">↳ ${esc(t.reason)}</div>` : ""}
               ${note ? `<div class="mt-1">${note}</div>` : ""}
@@ -533,9 +789,15 @@
         stepsOpen.add(title);
         stepsBusy = title;
         renderTasks();
+        dockBusyStart();
         try {
-          plan = await apiPost(`/api/plans/${day}/tasks/${line}/steps`);
+          // 后台 job：切页 / 刷新都不会掐断这次拆解（见 main.breakdown_task）
+          const { job_id } = await apiPost(`/api/plans/${day}/tasks/${line}/steps`);
+          const st = await pollBgJob(job_id);
+          if (st.status === "error") throw new Error(st.error || "模型没给出可用步骤");
+          plan = st.result.plan;
         } catch (err) {
+          dockBusyDone();
           stepsBusy = null;
           // 第一次拆解失败就收起（别留个转不完的圈）；重拆失败则保持展开看旧步骤
           if (!force) stepsOpen.delete(title);
@@ -543,8 +805,10 @@
           showNotice("warn", `拆解「${esc(title)}」失败：${esc(err.message)}`);
           return;
         }
+        dockBusyDone();
         stepsBusy = null;
         renderTasks();
+        markDockUnread(`「${title}」拆解完成`);
       }
 
       /* 勾一条小步骤。后端已做步骤↔任务双向同步：全勾完会自动把父任务勾上（只改勾选+进度，
@@ -560,6 +824,10 @@
           const res = await apiPatch(`/api/plans/${day}/tasks/${line}/steps/${index}`, {});
           plan = res.plan;
           render(); // 任务勾选与进度环随步骤联动即时更新
+          if (res.notices && res.notices.length) {
+            const kind = res.notices.some((n) => /未写入|失败/.test(n)) ? "warn" : "ok";
+            showNotice(kind, res.notices.map(esc).join("<br>"));
+          }
           if (res.suggest_writeback) {
             const t = findTask(line);
             showNotice(
@@ -604,6 +872,10 @@
           const res = await apiPatch(`/api/plans/${day}/tasks/${line}`, { checked });
           plan = res.plan;
           render();
+          if (res.notices && res.notices.length) {
+            const kind = res.notices.some((n) => /未写入|失败/.test(n)) ? "warn" : "ok";
+            showNotice(kind, res.notices.map(esc).join("<br>"));
+          }
           const wb = res.writebacks[0];
           if (!wb) return;
           if (wb.status === "ok") {
@@ -678,6 +950,7 @@
           });
           hint.textContent = fromChat ? "正在按讨论结果重排…" : "已开始生成…";
           polling = setInterval(() => poll(job_id, btn, hint, fromChat), 2000);
+          dockBusyStart(); // 生成期间收起抽屉，竖条亮呼吸点；poll 终态里配平
           poll(job_id, btn, hint, fromChat);
         } catch (e) {
           btn.disabled = false;
@@ -695,6 +968,7 @@
           }
           clearInterval(polling);
           polling = null;
+          dockBusyDone();
           btn.disabled = false;
           hint.textContent = "";
           if (st.status === "error") {
@@ -713,12 +987,61 @@
               .join("")}</ul>`;
           }
           showNotice(warns.length ? "warn" : "ok", msg);
+          markDockUnread("今日计划已生成");
           if (fromChat) loadChat(); // 重排完刷新对话区（按钮状态、提示语都要跟着变）
         } catch (e) {
           clearInterval(polling);
           polling = null;
+          dockBusyDone();
           btn.disabled = false;
           showError(e);
+        }
+      }
+
+      /* 刷新 / 重新打开页面后续上没跑完的活：
+         生成有独立 job 表（/generate/running），拆解在 bg_jobs 里（/steps-jobs/running）。
+         聊天 job 在打开抽屉时单独续，见 resumeChatJob。 */
+      async function resumeRunningJobs() {
+        try {
+          const { job_id } = await apiGet(`/api/plans/${day}/generate/running`);
+          const btn = document.getElementById("genBtn");
+          const hint = document.getElementById("genHint");
+          btn.disabled = true;
+          hint.textContent = "检测到生成仍在进行，正在续上进度…";
+          dockBusyStart();
+          polling = setInterval(() => poll(job_id, btn, hint, false), 2000);
+          poll(job_id, btn, hint, false);
+        } catch (e) {
+          /* 404 = 这一天没有在跑，正常 */
+        }
+        try {
+          const { jobs: list } = await apiGet(`/api/plans/${day}/steps-jobs/running`);
+          for (const j of list) {
+            const task = findTask(j.line);
+            if (task) {
+              stepsOpen.add(task.title);
+              stepsBusy = task.title;
+            }
+            dockBusyStart();
+            pollBgJob(j.job_id)
+              .then((st) => {
+                if (st.status === "done") {
+                  plan = st.result.plan;
+                  render();
+                } else {
+                  showNotice("warn", `拆解「${esc(task ? task.title : "任务")}」失败：${esc(st.error || "")}`);
+                }
+              })
+              .catch((e) => showNotice("warn", `拆解任务查询失败：${esc(e.message)}`))
+              .finally(() => {
+                dockBusyDone();
+                stepsBusy = null;
+                renderTasks();
+              });
+          }
+          if (list.length) renderTasks();
+        } catch (e) {
+          /* 拉不到就当没有在跑的 */
         }
       }
 
@@ -737,6 +1060,8 @@
           document.body.classList.remove("chat-was-open");
           dock.classList.remove("chat-enter", "chat-settled");
           document.body.classList.add("chat-open");
+          dockUnread = false; // 人已经在看抽屉了，未读提示就地清零
+          updateDockStatus();
           void dock.offsetWidth; // 触发重排，让 CSS 动画每次重放
           dock.classList.add("chat-enter");
           clearTimeout(dock._settleTimer);
@@ -744,8 +1069,9 @@
             () => dock.classList.add("chat-settled"),
             560,
           ); // 落位后再开磨砂 blur，避免 transform 期间抖动
-          document.getElementById("chatToggle").textContent = "收起讨论";
-          loadSessions().then(loadChat); // 先拿到会话列表，再拉它的消息
+          document.getElementById("chatToggleLabel").textContent = "收起讨论";
+          loadSessions().then(loadChat).then(resumeChatJob); // 会话列表 → 消息 → 续上可能在跑的回复
+          if (embedKey) setTimeout(fitFrameHeight, 600); // 外壳变窄 → 子页重排 → 高度变了
           document.getElementById("chatInput").focus();
         } else {
           dock.classList.remove("chat-enter", "chat-settled");
@@ -753,8 +1079,9 @@
           // chat-was-open 挂到 body：同一帧同时驱动 margin-out(内容收回) 与 dock-out(抽屉滑走)，同步不重合
           document.body.classList.add("chat-was-open");
           document.body.classList.remove("chat-open");
-          document.getElementById("chatToggle").textContent = "和 Agent 讨论";
+          document.getElementById("chatToggleLabel").textContent = "和 Agent 讨论";
           setTimeout(() => document.body.classList.remove("chat-was-open"), 260); // 动画后清类保持干净
+          if (embedKey) setTimeout(fitFrameHeight, 600); // 外壳回宽 → 子页重排 → 高度变了
         }
       }
 
@@ -916,9 +1243,19 @@
           return;
         }
         try {
-          const data = await apiPost(`/api/chat/sessions/${sessionId}/actions`, {
-            actions: actions.map((a) => ({ type: a.type, params: a.params })),
-          });
+          // 确认动作 + 模型收尾一轮也在后台 job 里跑（见 main.run_chat_actions）
+          dockBusyStart();
+          let data;
+          try {
+            const { job_id } = await apiPost(`/api/chat/sessions/${sessionId}/actions`, {
+              actions: actions.map((a) => ({ type: a.type, params: a.params })),
+            });
+            const st = await pollBgJob(job_id);
+            if (st.status === "error") throw new Error(st.error || "动作执行失败");
+            data = st.result;
+          } finally {
+            dockBusyDone();
+          }
           if (card) card.remove();
           // 计划类动作或 swap 都会改 plans md → 刷新计划视图（swap 会换掉今日一题）
           if (actions.some((a) => a.type.startsWith("plan.") || a.type === "reverse.swap")) await load();
@@ -1023,6 +1360,50 @@
         updateChatHint();
       }
 
+      /* 打开抽屉时续上这条会话的后台回复：
+         在跑 → 挂"正在回复"气泡继续轮询；跑完但没消费过 → 直接补渲染（含动作卡片）。
+         刷新 / 关标签再回来，靠的就是这一步。 */
+      async function resumeChatJob() {
+        if (sessionId == null) return;
+        let st;
+        try {
+          st = await apiGet(`/api/chat/sessions/${sessionId}/job`);
+        } catch (e) {
+          return; // 404 = 这条会话没有进行中的回复
+        }
+        const log = document.getElementById("chatLog");
+        if (st.status === "running") {
+          const thinking = chatMsgEl("thinking", "Agent 正在回复…（切页、刷新都不会中断）");
+          log.appendChild(thinking);
+          log.scrollTop = log.scrollHeight;
+          dockBusyStart();
+          pollBgJob(st.job_id)
+            .then((res) => {
+              thinking.remove();
+              if (res.status === "done" && res.result) {
+                chatHasRequest = res.result.messages.some((m) => m.request);
+                renderChat(res.result.messages);
+                renderActions(res.result.actions, res.result.pending);
+              } else {
+                log.appendChild(chatMsgEl("assistant", `出错了：${res.error || "回复失败"}`));
+              }
+            })
+            .catch((e) => {
+              thinking.remove();
+              log.appendChild(chatMsgEl("assistant", `出错了：${e.message}`));
+            })
+            .finally(() => {
+              dockBusyDone();
+              updateChatHint();
+            });
+        } else if (st.result) {
+          chatHasRequest = st.result.messages.some((m) => m.request);
+          renderChat(st.result.messages);
+          renderActions(st.result.actions, st.result.pending);
+          updateChatHint();
+        }
+      }
+
       function updateChatHint() {
         const isFuture = plan && plan.date_state === "future";
         const locked = !plan || plan.date_state !== "today";
@@ -1070,13 +1451,19 @@
         log.scrollTop = log.scrollHeight;
         box.value = "";
         send.disabled = true;
+        dockBusyStart();
 
         try {
-          const data = await apiPost(`/api/chat/sessions/${sessionId}`, { question: text });
+          // 后台 job：切页 / 刷新都不会掐断这轮回复（见 main.post_chat）
+          const { job_id } = await apiPost(`/api/chat/sessions/${sessionId}`, { question: text });
+          const st = await pollBgJob(job_id);
+          if (st.status === "error") throw new Error(st.error || "Agent 回复失败");
+          const data = st.result;
           thinking.remove();
           chatHasRequest = data.messages.some((m) => m.request);
           renderChat(data.messages);
           renderActions(data.actions, data.pending); // 挂在这轮回复下面
+          markDockUnread(); // 收起着的时候靠竖条绿点报"有回复"
           // 全自动下模型直接"执行"了 plan.regenerate：后端只回执受理，真正的重排
           // 要由前端 generate(true) 起 job（带 session_id 读本次调整要求 + 轮询刷新），与确认卡片同款。
           if (data.actions.some((a) => a.type === "plan.regenerate")) {
@@ -1093,6 +1480,7 @@
           log.appendChild(chatMsgEl("assistant", `出错了：${e.message}`));
           log.scrollTop = log.scrollHeight;
         } finally {
+          dockBusyDone();
           send.disabled = false;
           updateChatHint();
         }
