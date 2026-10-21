@@ -164,7 +164,7 @@ PROFILE_FILE = BASE_DIR / "profile.md"  # Agent 全局设置（提示词第 1 �
 PLANS_DIR = BASE_DIR / "plans"  # 每日计划 md 文件
 DATA_DIR = BASE_DIR / "data"  # SQLite 存放目录
 DB_FILE = DATA_DIR / "study.db"
-DEFAULT_PLAN_DIR = BASE_DIR / "学习路线和规划文件"  # 规划文档默认目录
+DEFAULT_PLAN_DIR = BASE_DIR / "roadmaps"  # 规划文档默认目录
 STATIC_DIR = BASE_DIR / "app" / "static"  # 页面文件
 ENV_FILE = BASE_DIR / ".env"
 
