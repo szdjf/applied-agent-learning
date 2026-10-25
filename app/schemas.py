@@ -349,6 +349,8 @@ class ChatSessionOut(BaseModel):
     title: str
     day: str  # 创建当天的日期，只作标签
     updated_at: datetime
+    message_count: int = 0  # 这条会话里已有多少条消息
+    running: bool = False  # 后台是否正在为它生成回复（在跑的不允许删）
 
 
 class ChatSessionListOut(BaseModel):
@@ -357,6 +359,17 @@ class ChatSessionListOut(BaseModel):
 
 class ChatSessionIn(BaseModel):
     title: str
+
+
+class ChatSessionsDeleteIn(BaseModel):
+    """批量删除会话。ids 至少一条，重复 id 由后端去重。"""
+
+    ids: list[int] = Field(min_length=1)
+
+
+class ChatSessionsDeleteOut(BaseModel):
+    deleted: int
+    skipped_running: int = 0  # 正在回复、被保护未删的会话数
 
 
 class ChatMessageOut(BaseModel):

@@ -11,7 +11,7 @@
     <!-- style.css 是唯一样式源：改了样式就把 ?v= 后面的版本号往上加一位。
          StaticFiles 不发 Cache-Control，浏览器会按 Last-Modified 猜一个缓存期，
          不换 URL 的话改完样式刷新还是旧的，会以为样式没生效。 -->
-    <link href="/static/style.css?v=1.42" rel="stylesheet" />
+    <link href="/static/style.css?v=1.44" rel="stylesheet" />
   </head>
   <body data-bg="plan">
     <div class="container py-4 page-wrap">
@@ -137,26 +137,64 @@
         </div>
         <button class="btn btn-sm btn-secondary ms-auto" onclick="toggleChat(false)">收起</button>
       </div>
-      <!-- 会话条：建/切对话 + 更多操作（改名/删除）收进 ⋯ 下拉 -->
-      <div class="chat-sessionbar">
-        <select
-          id="chatSessionSel"
-          class="form-select form-select-sm"
-          onchange="switchSession(this.value)"
-          aria-label="选择对话"
-        ></select>
-        <button class="btn btn-sm btn-outline-primary" onclick="newSession()">新建</button>
-        <div class="dropdown ms-auto">
+      <!-- 会话条 + 历史面板。组件类名统一 csm- 前缀，避免和页面其他卡片打架。
+           面板是会话条的绝对定位子级（不塞进下拉菜单）：父级 .chat-sessionbar
+           显式给 z-index，才能在聊天记录之上点得到——原来的 ⋯ 菜单就是被
+           聊天区的 transform 层叠上下文盖住，看着有、点不动。 -->
+      <div class="chat-sessionbar csm" id="csmRoot">
+        <div class="csm-bar">
+          <button type="button" class="csm-current" id="csmCurrentBtn" title="点击改名">
+            <span class="csm-dot" aria-hidden="true"></span>
+            <span class="csm-current-title" id="csmCurrentTitle">新对话</span>
+            <span class="csm-pill csm-pill--busy" id="csmBusyPill" hidden>生成中</span>
+          </button>
           <button
-            class="btn btn-sm btn-outline-secondary dropdown-toggle"
-            data-bs-toggle="dropdown"
+            type="button"
+            class="csm-btn csm-btn--ghost"
+            id="csmToggleBtn"
             aria-expanded="false"
-            title="更多操作"
-          >⋯</button>
-          <ul class="dropdown-menu dropdown-menu-end">
-            <li><button class="dropdown-item" onclick="renameSession()">改名</button></li>
-            <li><button class="dropdown-item text-danger" onclick="deleteSession()">删除</button></li>
-          </ul>
+            aria-controls="csmPanel"
+            title="打开历史会话"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" />
+              <path d="M8 4.5V8l2.2 1.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+            历史 <span class="csm-badge" id="csmCount">0</span>
+          </button>
+          <button type="button" class="csm-btn csm-btn--solid" id="csmNewBtn" title="新建会话">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            新建
+          </button>
+        </div>
+
+        <div class="csm-panel" id="csmPanel" role="dialog" aria-label="历史会话" hidden>
+          <div class="csm-panel-head">
+            <span class="csm-panel-title" id="csmPanelTitle">历史会话</span>
+            <button type="button" class="csm-btn csm-btn--text" id="csmManageBtn">管理</button>
+            <button type="button" class="csm-icon-btn" id="csmCloseBtn" aria-label="关闭历史面板">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+
+          <ul class="csm-list" id="csmList" role="listbox" aria-label="会话列表"></ul>
+          <div class="csm-empty" id="csmEmpty" hidden>还没有历史会话，点右上角「新建」开始第一段讨论吧。</div>
+
+          <div class="csm-batchbar" id="csmBatchBar" hidden>
+            <span class="csm-batch-info" id="csmBatchInfo">已选 0 条</span>
+            <button type="button" class="csm-btn csm-btn--text" id="csmSelectAllBtn">全选</button>
+            <button type="button" class="csm-btn csm-btn--danger" id="csmBatchDelBtn" disabled>删除所选</button>
+          </div>
+
+          <div class="csm-confirm" id="csmConfirm" hidden>
+            <span id="csmConfirmText">确认删除？</span>
+            <button type="button" class="csm-btn csm-btn--danger-solid" id="csmConfirmYes">确认</button>
+            <button type="button" class="csm-btn csm-btn--text" id="csmConfirmNo">取消</button>
+          </div>
         </div>
       </div>
       <div class="chat-log" id="chatLog"></div>
@@ -463,10 +501,13 @@
         }
       }
 
-      // Esc 收起抽屉，焦点回到顶栏按钮；Bootstrap 弹窗开着时让给弹窗自己处理
+      // Esc 收起抽屉，焦点回到顶栏按钮；Bootstrap 弹窗和历史面板开着时让给它们自己处理
+      // （历史面板有自己的分级 Esc：确认条 → 批量模式 → 面板）。
       document.addEventListener("keydown", (e) => {
         if (e.key !== "Escape") return;
         if (document.querySelector(".modal.show")) return;
+        const histPanel = document.getElementById("csmPanel");
+        if (histPanel && !histPanel.hidden) return;
         if (document.body.classList.contains("chat-open")) {
           toggleChat(false);
           document.getElementById("chatToggle").focus();
@@ -1049,7 +1090,14 @@
 
       let chatHasRequest = false; // 有没有可用的调整要求（决定重排按钮的提示语）
       let sessionId = null; // 当前打开的是哪条会话
-      let sessionList = []; // 最近一次拉到的会话列表（改名时要用它的原始标题）
+      let sessionList = []; // 最近一次拉到的会话列表（含 message_count / running）
+      let histOpen = false; // 历史面板是否展开
+      let histManage = false; // 是否处于批量管理模式
+      let histSelected = new Set(); // 批量模式下选中的会话 id
+      let histConfirm = false; // 批量删除的确认条是否展开
+      let histDeleting = false; // 批量删除请求进行中，防双击重复提交
+      let histArmedId = null; // 单条删除的"再点一次确认"目标
+      let histArmedTimer = null;
 
       function toggleChat(open) {
         const dock = document.getElementById("chatDock");
@@ -1074,6 +1122,7 @@
           if (embedKey) setTimeout(fitFrameHeight, 600); // 外壳变窄 → 子页重排 → 高度变了
           document.getElementById("chatInput").focus();
         } else {
+          closeHistoryPanel(true); // 抽屉都收起了，历史面板不能留在屏幕外继续占状态
           dock.classList.remove("chat-enter", "chat-settled");
           clearTimeout(dock._settleTimer);
           // chat-was-open 挂到 body：同一帧同时驱动 margin-out(内容收回) 与 dock-out(抽屉滑走)，同步不重合
@@ -1085,8 +1134,8 @@
         }
       }
 
-      /* 拉会话列表并填下拉框。一条都没有（刚用，或刚把最后一条删了）就立刻
-         建一条空白的——这样"打开抽屉就能直接说话"，不用先点【新建】。
+      /* 拉会话列表并刷新摘要条/历史面板。一条都没有（刚用，或刚把最后一条删了）
+         就立刻建一条空白的——这样"打开抽屉就能直接说话"，不用先点【新建】。
          当前会话被删了（或第一次进来没有选中项）就退回最近聊过的那条。 */
       async function loadSessions() {
         let list = [];
@@ -1098,21 +1147,195 @@
         }
         sessionList = list;
         if (!list.some((s) => s.id === sessionId)) sessionId = list[0].id;
-        renderSessionSelect();
+        renderSessionBar();
+        if (histOpen) renderHistoryPanel();
       }
 
-      function renderSessionSelect() {
-        const sel = document.getElementById("chatSessionSel");
-        sel.innerHTML = "";
-        for (const s of sessionList) {
-          // 标题是用户给的内容，一律走 DOM API 塞进去，不拼 HTML
-          sel.add(new Option(`${s.title} · ${s.day.slice(5)}`, String(s.id), false, s.id === sessionId));
+      function renderSessionBar() {
+        const cur = sessionList.find((s) => s.id === sessionId);
+        const title = document.getElementById("csmCurrentTitle");
+        title.textContent = cur ? cur.title : "新对话";
+        title.title = cur ? `${cur.title}（点击改名）` : "点击改名";
+        document.getElementById("csmBusyPill").hidden = !(cur && cur.running);
+        document.getElementById("csmCount").textContent = sessionList.length;
+      }
+
+      function fmtSessionTime(iso) {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "";
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        const sameDay = (a, b) =>
+          a.getFullYear() === b.getFullYear() &&
+          a.getMonth() === b.getMonth() &&
+          a.getDate() === b.getDate();
+        if (sameDay(d, now)) return `今天 ${time}`;
+        const yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        if (sameDay(d, yesterday)) return `昨天 ${time}`;
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+      }
+
+      function sortedSessionList() {
+        return [...sessionList].sort((a, b) => {
+          const cur = (b.id === sessionId) - (a.id === sessionId);
+          if (cur) return cur;
+          return new Date(b.updated_at) - new Date(a.updated_at);
+        });
+      }
+
+      function renderHistoryPanel() {
+        if (!histOpen) return;
+        // 选中数量只在底栏显示一次；标题固定报总数，避免"已选"出现两遍。
+        document.getElementById("csmPanelTitle").textContent =
+          `历史会话 · ${sessionList.length}`;
+        document.getElementById("csmManageBtn").textContent = histManage ? "取消" : "管理";
+        document.getElementById("csmEmpty").hidden = sessionList.length > 0;
+        document.getElementById("csmBatchBar").hidden = !histManage || histConfirm;
+        document.getElementById("csmConfirm").hidden = !histConfirm;
+        renderHistoryList();
+        updateHistBatchBar();
+      }
+
+      function csmRowHTML(s) {
+        const isCur = s.id === sessionId;
+        const running = !!s.running;
+        const armed = histArmedId === s.id;
+        const selected = histSelected.has(s.id);
+        const meta = `${s.message_count ?? 0} 条 · ${fmtSessionTime(s.updated_at)}`;
+        const tags = `${isCur ? '<span class="csm-item-tag">当前</span>' : ""}${
+          running ? '<span class="csm-item-tag csm-item-tag--busy">回复中</span>' : ""
+        }`;
+        if (histManage) {
+          return `<li class="csm-item ${selected ? "is-selected" : ""} ${
+            running ? "is-disabled" : ""
+          }" data-id="${s.id}">
+            <input type="checkbox" class="csm-item-check" data-check="${s.id}"
+              ${selected ? "checked" : ""} ${running || histConfirm ? "disabled" : ""}
+              aria-label="选择 ${esc(s.title)}" />
+            <span class="csm-item-body">
+              <span class="csm-item-title" title="${esc(s.title)}">${esc(s.title)}</span>
+              <span class="csm-item-meta">${meta}</span>
+            </span>
+            ${tags}
+          </li>`;
         }
+        const actions = running
+          ? ""
+          : `<span class="csm-item-actions">
+              <button type="button" class="csm-icon-btn" data-act="rename" data-id="${s.id}"
+                aria-label="改名" title="改名">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M11 2.5l2.5 2.5L6 12.5H3.5V10L11 2.5z" stroke="currentColor"
+                    stroke-width="1.3" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button type="button" class="csm-icon-btn ${armed ? "is-armed" : ""}" data-act="del"
+                data-id="${s.id}" aria-label="${armed ? "再次点击确认删除" : "删除"}"
+                title="${armed ? "再点一次确认删除" : "删除"}">
+                ${
+                  armed
+                    ? '<span class="csm-armed-text">确认?</span>'
+                    : `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M3 4.5h10M6.5 4V3h3v1M4.5 4.5l.5 8.5h6l.5-8.5"
+                          stroke="currentColor" stroke-width="1.3" stroke-linecap="round"
+                          stroke-linejoin="round" />
+                      </svg>`
+                }
+              </button>
+            </span>`;
+        return `<li class="csm-item ${isCur ? "is-current" : ""}" role="option"
+            aria-selected="${isCur}" tabindex="0" data-id="${s.id}">
+          ${running ? '<span class="csm-busy-dot" aria-hidden="true"></span>' : ""}
+          <span class="csm-item-body">
+            <span class="csm-item-title" title="${esc(s.title)}">${esc(s.title)}</span>
+            <span class="csm-item-meta">${meta}</span>
+          </span>
+          ${tags}
+          ${actions}
+        </li>`;
+      }
+
+      function renderHistoryList() {
+        const rows = sortedSessionList();
+        const listEl = document.getElementById("csmList");
+        listEl.innerHTML = rows.map(csmRowHTML).join("");
+        document.getElementById("csmEmpty").hidden = rows.length > 0;
+      }
+
+      function updateHistBatchBar() {
+        const info = document.getElementById("csmBatchInfo");
+        const allBtn = document.getElementById("csmSelectAllBtn");
+        const delBtn = document.getElementById("csmBatchDelBtn");
+        if (!info || !allBtn || !delBtn) return;
+        info.textContent = `已选 ${histSelected.size} 条`;
+        const selectable = sessionList.filter((s) => !s.running);
+        const allSelected =
+          selectable.length > 0 && selectable.every((s) => histSelected.has(s.id));
+        allBtn.textContent = allSelected ? "取消全选" : "全选";
+        delBtn.disabled = histSelected.size === 0;
+        delBtn.textContent = histSelected.size
+          ? `删除所选(${histSelected.size})`
+          : "删除所选";
+      }
+
+      function sizeHistoryPanel() {
+        if (!histOpen) return;
+        const panel = document.getElementById("csmPanel");
+        const foot = document.querySelector(".chat-foot");
+        // 面板顶边不能直接用 rect.top：入场动画带 translateY(-6px)，
+        // 会在动画途中把可用高度算多。offsetTop 是布局位置，不受 transform 影响。
+        const baseTop = panel.offsetParent
+          ? panel.offsetParent.getBoundingClientRect().top + panel.offsetTop
+          : panel.getBoundingClientRect().top;
+        const avail = foot.getBoundingClientRect().top - baseTop - 8;
+        panel.style.maxHeight = `${Math.max(160, Math.min(420, avail))}px`;
+      }
+
+      function openHistoryPanel() {
+        if (histOpen) return closeHistoryPanel();
+        histOpen = true;
+        histManage = false;
+        histSelected.clear();
+        histConfirm = false;
+        histArmedId = null;
+        const panel = document.getElementById("csmPanel");
+        panel.hidden = false;
+        sizeHistoryPanel();
+        requestAnimationFrame(() => panel.classList.add("is-open"));
+        document.getElementById("csmToggleBtn").setAttribute("aria-expanded", "true");
+        renderHistoryPanel();
+        loadSessions(); // 打开时重拉：消息数、回复中状态都是最新的
+        document.getElementById("csmCloseBtn").focus({ preventScroll: true });
+      }
+
+      function closeHistoryPanel(immediate = false) {
+        if (!histOpen) return;
+        histOpen = false;
+        histManage = false;
+        histSelected.clear();
+        histConfirm = false;
+        histArmedId = null;
+        clearTimeout(histArmedTimer);
+        const panel = document.getElementById("csmPanel");
+        const toggle = document.getElementById("csmToggleBtn");
+        const hadFocus = panel.contains(document.activeElement);
+        panel.classList.remove("is-open");
+        toggle.setAttribute("aria-expanded", "false");
+        const hide = () => {
+          if (!histOpen) panel.hidden = true;
+        };
+        if (immediate) hide();
+        else setTimeout(hide, 200);
+        if (hadFocus) toggle.focus({ preventScroll: true });
       }
 
       async function switchSession(id) {
         sessionId = Number(id);
+        renderSessionBar();
         await loadChat();
+        closeHistoryPanel();
       }
 
       async function newSession() {
@@ -1120,35 +1343,198 @@
           sessionId = (await apiPost("/api/chat/sessions", {})).id;
           await loadSessions();
           await loadChat();
+          closeHistoryPanel();
           document.getElementById("chatInput").focus();
         } catch (e) {
           showError(e);
         }
       }
 
-      async function renameSession() {
-        const cur = sessionList.find((s) => s.id === sessionId);
-        const name = prompt("给这个对话起个名字：", cur ? cur.title : "");
-        if (name === null) return; // 点了取消（空名字会被后端挡下，走 showError）
+      async function renameSession(id = sessionId) {
+        id = Number(id);
+        const cur = sessionList.find((s) => s.id === id);
+        if (!cur) return;
+        const name = prompt("给这个对话起个名字：", cur.title);
+        if (name === null) return; // 点了取消
+        const title = name.trim();
+        if (!title) {
+          showNotice("warn", "标题不能为空");
+          return;
+        }
+        if (title === cur.title) return;
         try {
-          await apiPatch(`/api/chat/sessions/${sessionId}`, { title: name });
+          await apiPatch(`/api/chat/sessions/${id}`, { title });
           await loadSessions();
         } catch (e) {
           showError(e);
         }
       }
 
-      async function deleteSession() {
-        if (!confirm("删除这个对话？里面的聊天记录会一起删掉，不能恢复。")) return;
+      /* 单条删除用"再点一次确认"，不弹系统 confirm：窄抽屉里弹窗压迫感太强。
+         2.5 秒内没点第二次就自动还原，防误触。 */
+      async function deleteSession(id) {
+        id = Number(id);
+        const cur = sessionList.find((s) => s.id === id);
+        if (!cur) return;
+        if (cur.running) {
+          showNotice("warn", "这条会话正在回复，等它跑完再删");
+          return;
+        }
+        if (histArmedId !== id) {
+          histArmedId = id;
+          clearTimeout(histArmedTimer);
+          histArmedTimer = setTimeout(() => {
+            histArmedId = null;
+            if (histOpen) renderHistoryPanel();
+          }, 2500);
+          renderHistoryPanel();
+          return;
+        }
+        clearTimeout(histArmedTimer);
+        histArmedId = null;
         try {
-          await apiDelete(`/api/chat/sessions/${sessionId}`);
-          sessionId = null; // 交给 loadSessions 重新挑一条
+          await apiDelete(`/api/chat/sessions/${id}`);
+          if (sessionId === id) sessionId = null; // 交给 loadSessions 重新挑一条
           await loadSessions();
           await loadChat();
         } catch (e) {
           showError(e);
+          renderHistoryPanel();
         }
       }
+
+      function toggleHistManage() {
+        histManage = !histManage;
+        histSelected.clear();
+        histConfirm = false;
+        renderHistoryPanel();
+      }
+
+      function toggleHistSelection(id) {
+        if (histConfirm) return; // 确认条已经弹出，选中集合不能再改，否则确认数字会失真
+        id = Number(id);
+        if (histSelected.has(id)) histSelected.delete(id);
+        else histSelected.add(id);
+        const row = document.querySelector(`#csmList .csm-item[data-id="${id}"]`);
+        if (row) {
+          row.classList.toggle("is-selected", histSelected.has(id));
+          const cb = row.querySelector(".csm-item-check");
+          if (cb) cb.checked = histSelected.has(id);
+        }
+        updateHistBatchBar();
+      }
+
+      function toggleHistSelectAll() {
+        const selectable = sessionList.filter((s) => !s.running);
+        const allSelected =
+          selectable.length > 0 && selectable.every((s) => histSelected.has(s.id));
+        histSelected = allSelected
+          ? new Set()
+          : new Set(selectable.map((s) => s.id));
+        renderHistoryPanel();
+      }
+
+      function askDeleteSelected() {
+        if (!histSelected.size) return;
+        const n = histSelected.size;
+        const includesCurrent = histSelected.has(sessionId);
+        document.getElementById("csmConfirmText").textContent =
+          `确认删除 ${n} 条会话？` +
+          (includesCurrent ? "当前对话也在其中，删除后会切到最近一条。" : "") +
+          "此操作不可恢复。";
+        histConfirm = true;
+        renderHistoryPanel();
+        document.getElementById("csmConfirmYes").focus();
+      }
+
+      function cancelDeleteSelected() {
+        histConfirm = false;
+        renderHistoryPanel();
+      }
+
+      async function confirmDeleteSelected() {
+        if (histDeleting) return;
+        const ids = [...histSelected];
+        if (!ids.length) return;
+        const yes = document.getElementById("csmConfirmYes");
+        histDeleting = true;
+        yes.disabled = true;
+        try {
+          const res = await apiPost("/api/chat/sessions/batch-delete", { ids });
+          histConfirm = false;
+          histManage = false;
+          histSelected.clear();
+          if (ids.includes(sessionId)) sessionId = null;
+          await loadSessions();
+          await loadChat();
+          if (res.skipped_running) {
+            showNotice("warn", `${res.skipped_running} 条会话正在回复，已跳过`);
+          }
+        } catch (e) {
+          histConfirm = false;
+          showError(e);
+          renderHistoryPanel();
+        } finally {
+          histDeleting = false;
+          yes.disabled = false;
+        }
+      }
+
+      document.getElementById("csmToggleBtn").addEventListener("click", openHistoryPanel);
+      document.getElementById("csmCloseBtn").addEventListener("click", () => closeHistoryPanel());
+      document.getElementById("csmManageBtn").addEventListener("click", toggleHistManage);
+      document.getElementById("csmCurrentBtn").addEventListener("click", () => renameSession());
+      document.getElementById("csmNewBtn").addEventListener("click", newSession);
+      document.getElementById("csmSelectAllBtn").addEventListener("click", toggleHistSelectAll);
+      document.getElementById("csmBatchDelBtn").addEventListener("click", askDeleteSelected);
+      document.getElementById("csmConfirmYes").addEventListener("click", confirmDeleteSelected);
+      document.getElementById("csmConfirmNo").addEventListener("click", cancelDeleteSelected);
+
+      document.getElementById("csmList").addEventListener("click", (e) => {
+        const act = e.target.closest("[data-act]");
+        if (act) {
+          e.stopPropagation();
+          if (act.dataset.act === "rename") renameSession(act.dataset.id);
+          else deleteSession(act.dataset.id);
+          return;
+        }
+        const row = e.target.closest(".csm-item");
+        if (!row) return;
+        if (histManage) {
+          if (row.classList.contains("is-disabled")) return;
+          toggleHistSelection(row.dataset.id);
+        } else {
+          switchSession(row.dataset.id);
+        }
+      });
+
+      document.getElementById("csmList").addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const row = e.target.closest(".csm-item");
+        if (!row) return;
+        e.preventDefault();
+        if (histManage) toggleHistSelection(row.dataset.id);
+        else switchSession(row.dataset.id);
+      });
+
+      /* 点面板外面 / Esc 关闭。Esc 分级：确认条 → 批量模式 → 面板。 */
+      document.addEventListener("pointerdown", (e) => {
+        if (!histOpen) return;
+        if (!document.getElementById("csmRoot").contains(e.target)) closeHistoryPanel();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !histOpen) return;
+        if (histConfirm) {
+          cancelDeleteSelected();
+          return;
+        }
+        if (histManage) {
+          toggleHistManage();
+          return;
+        }
+        closeHistoryPanel();
+      });
+      window.addEventListener("resize", sizeHistoryPanel);
 
       /* 抽屉宽度：拖左边界改 --dock-w。抽屉宽度和主体让位都由这一个变量驱动，
          所以改它就够了；存 localStorage，刷新后还记得。 */

@@ -72,3 +72,16 @@ def test_latest_and_consume():
     assert bg_jobs.latest("chat", "session:t3").id == job_id
     bg_jobs.consume(job_id)
     assert bg_jobs.get(job_id).consumed is True
+
+
+def test_forget_clears_only_target_key():
+    keep = bg_jobs.start("chat", "session:keep", lambda: {})
+    drop = bg_jobs.start("chat", "session:drop", lambda: {})
+    _wait_done(keep)
+    _wait_done(drop)
+
+    bg_jobs.forget("chat", "session:drop")
+
+    assert bg_jobs.get(drop) is None
+    assert bg_jobs.get(keep).status == "done"
+    bg_jobs.forget("chat", "session:keep")

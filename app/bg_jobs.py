@@ -9,6 +9,7 @@ bg_jobs: 通用后台任务注册表（内存）
 - running_of(kind)：查某类全部在跑的 job（如"这一天有哪些任务正在拆解"）
 - latest(kind, key)：查最近一个 job（含已完成未消费的，刷新后取回结果）
 - consume(job_id)：标记结果已被前端取走，避免重复回放
+- forget(kind, key)：删掉某目标的历史 job（会话删除后清掉，防止 id 复用时翻出旧结果）
 
 边界：只存内存，服务重启即丢（本期不做持久化队列）；业务规则全在调用方，
 这里只管线程、状态和过期清理。fn 必须自己开数据库会话（线程不能借请求 session）。
@@ -117,3 +118,17 @@ def consume(job_id: str) -> None:
         job = _jobs.get(job_id)
         if job:
             job.consumed = True
+
+
+def forget(kind: str, key: str) -> None:
+    """清掉某目标的全部历史 job。
+
+    会话被删除后必须调用：SQLite 的 INTEGER PRIMARY KEY 在删掉最大 id 后
+    可能把同一个 id 发给下一条新会话；不清掉旧 job，新会话一打开就会被
+    上一任的已完成结果"续上"。只清内存，不动正在跑的线程（调用方先挡在跑）。
+    """
+    with _lock:
+        for job_id in [
+            j.id for j in _jobs.values() if j.kind == kind and j.key == key
+        ]:
+            _jobs.pop(job_id, None)

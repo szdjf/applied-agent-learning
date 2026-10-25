@@ -1116,7 +1116,7 @@ def rebalance_main(
             side_tasks = []
             break
 
-        drop = side_tasks.pop()  # 从末尾丢后路，腾出时长
+        side_tasks.pop()  # 从末尾丢后路，腾出时长
         if len(main_tasks) + len(side_tasks) >= config.MAX_TASKS_PER_DAY:
             continue
         add = pool.pop(0)  # 文档靠前的主线任务优先补

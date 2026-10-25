@@ -32,6 +32,8 @@ from app.schemas import (
     ChatSessionIn,
     ChatSessionListOut,
     ChatSessionOut,
+    ChatSessionsDeleteIn,
+    ChatSessionsDeleteOut,
     DirectionIn,
     DocDetailOut,
     DocListOut,
@@ -71,6 +73,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 RE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1753,14 +1756,50 @@ def _chat_view(msg: ChatMessage) -> ChatMessageOut:
     )
 
 
-def _session_view(sess: ChatSession) -> ChatSessionOut:
-    """ChatSession → 页面用的视图对象。"""
+def _session_running(session_id: int) -> bool:
+    """后台是不是正在给这条会话写回复（在跑的不让删，免得线程写进孤儿行）。"""
+    key = f"session:{session_id}"
+    return bool(
+        bg_jobs.find_running("chat", key) or bg_jobs.find_running("chat_actions", key)
+    )
+
+
+def _session_view(
+    sess: ChatSession, message_count: int = 0, running: bool = False
+) -> ChatSessionOut:
+    """ChatSession → 页面用的视图对象。计数和运行态由调用方批量算好再传。"""
     return ChatSessionOut(
         id=sess.id,
         title=sess.title,
         day=sess.day,
         updated_at=sess.updated_at,
+        message_count=message_count,
+        running=running,
     )
+
+
+def _session_views(db: Session, rows: list[ChatSession]) -> list[ChatSessionOut]:
+    """批量补上消息数和运行态，避免每条会话各查一次（列表最多几十条）。"""
+    ids = [s.id for s in rows]
+    if not ids:
+        return []
+    counts = dict(
+        db.query(ChatMessage.session_id, func.count(ChatMessage.id))
+        .filter(ChatMessage.session_id.in_(ids))
+        .group_by(ChatMessage.session_id)
+        .all()
+    )
+    return [
+        _session_view(s, counts.get(s.id, 0), _session_running(s.id))
+        for s in rows
+    ]
+
+
+def _forget_session_jobs(session_id: int) -> None:
+    """会话删除后清掉内存里的历史 job（防 SQLite 复用 id 时翻出旧结果）。"""
+    key = f"session:{session_id}"
+    bg_jobs.forget("chat", key)
+    bg_jobs.forget("chat_actions", key)
 
 
 def _load_session(db: Session, session_id: int) -> ChatSession:
@@ -1821,7 +1860,7 @@ def list_chat_sessions(db: Session = Depends(get_db)) -> ChatSessionListOut:
         .order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
         .all()
     )
-    return ChatSessionListOut(sessions=[_session_view(s) for s in rows])
+    return ChatSessionListOut(sessions=_session_views(db, rows))
 
 
 @app.post("/api/chat/sessions", response_model=ChatSessionOut, tags=["对话协商"])
@@ -1834,6 +1873,38 @@ def create_chat_session(db: Session = Depends(get_db)) -> ChatSessionOut:
     db.commit()
     db.refresh(sess)
     return _session_view(sess)
+
+
+@app.post(
+    "/api/chat/sessions/batch-delete",
+    response_model=ChatSessionsDeleteOut,
+    tags=["对话协商"],
+)
+def batch_delete_chat_sessions(
+    payload: ChatSessionsDeleteIn, db: Session = Depends(get_db)
+) -> ChatSessionsDeleteOut:
+    """批量删除会话和它们的消息。
+
+    正在回复的会话跳过（返回 skipped_running），否则后台线程会在删完后
+    继续往 chat_messages 里写，留下没有会话归属的孤儿消息。
+    重复 id 先去重；不存在的 id 当作已删，不报错——多标签页同时操作时更稳。
+    """
+    ids = list(dict.fromkeys(payload.ids))
+    rows = db.query(ChatSession).filter(ChatSession.id.in_(ids)).all()
+    deletable = [s for s in rows if not _session_running(s.id)]
+    skipped = len(rows) - len(deletable)
+    if deletable:
+        deleted_ids = [s.id for s in deletable]
+        db.query(ChatMessage).filter(
+            ChatMessage.session_id.in_(deleted_ids)
+        ).delete(synchronize_session=False)
+        db.query(ChatSession).filter(ChatSession.id.in_(deleted_ids)).delete(
+            synchronize_session=False
+        )
+        db.commit()
+        for session_id in deleted_ids:
+            _forget_session_jobs(session_id)
+    return ChatSessionsDeleteOut(deleted=len(deletable), skipped_running=skipped)
 
 
 @app.patch("/api/chat/sessions/{session_id}", response_model=OkOut, tags=["对话协商"])
@@ -1852,11 +1923,17 @@ def rename_chat_session(
 
 @app.delete("/api/chat/sessions/{session_id}", response_model=OkOut, tags=["对话协商"])
 def delete_chat_session(session_id: int, db: Session = Depends(get_db)) -> OkOut:
-    """删除会话，连同它的全部消息。硬删，不可恢复（前端会先问一句）。"""
+    """删除会话，连同它的全部消息。硬删，不可恢复（前端会先问一句）。
+
+    正在回复的会话不许删：后台线程跑完还会写消息，删了只会留下孤儿行。
+    """
     sess = _load_session(db, session_id)
+    if _session_running(session_id):
+        raise HTTPException(status_code=409, detail="这条会话正在回复，等它跑完再删")
     db.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete()
     db.delete(sess)
     db.commit()
+    _forget_session_jobs(session_id)
     return OkOut()
 
 

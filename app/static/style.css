@@ -1259,57 +1259,392 @@ body.chat-open #dockDot { display: none !important; }
   padding-bottom: 0.15rem;
 }
 
-/* 会话条：下拉选会话 + 新建/改名/删除 */
+/* 会话条 + 历史面板（csm）。
+   命名统一 csm- 前缀，只服务于对话抽屉；样式全部挂在 .csm 作用域内。
+   关键层叠：.chat-sessionbar 自身有入场 transform（生成层叠上下文），
+   显式给 z-index:2，里面的绝对定位面板才能压在聊天记录上。 */
 .chat-sessionbar {
-  display: flex;
-  flex-wrap: wrap; /* 挤不动时换行，而不是叠成一坨 */
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.55rem 0.9rem;
+  display: block;
+  padding: 0;
   border-bottom: 1px solid var(--glass-line);
+  position: relative;
+  z-index: 2;
 }
 
-/* 会话名长短不一，让它独占一整行最稳——三个动作按钮自然落到第二行 */
-.chat-sessionbar select {
-  flex: 1 1 100%;
-  min-width: 0; /* flex 子项默认不肯缩到内容以下，加这句才会跟着抽屉变窄 */
-  font-size: 0.78rem;
+.csm-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 0.55rem;
 }
 
-.chat-sessionbar .btn {
-  padding: 0.15rem 0.45rem;
-  font-size: 0.74rem;
+.csm-current {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: none;
+  border: 0;
+  padding: 4px 6px;
+  border-radius: 10px;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease-out;
 }
-
-/* 「新建」= 主操作，陶土橙实心，建立主次（仅限会话条作用域，别误伤顶栏同名按钮） */
-.chat-sessionbar .btn-outline-primary,
-.chat-sessionbar .btn-outline-primary:hover {
+.csm-current:hover {
+  background: rgba(194, 96, 62, 0.07);
+}
+.csm-current:active {
+  transform: scale(0.99);
+}
+.csm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--c-main);
-  border-color: var(--c-main);
-  color: #fff;
+  flex: 0 0 auto;
 }
-
-/* 「⋯」下拉：贴暖色玻璃风，别用 Bootstrap 默认的纯白方框 */
-.chat-sessionbar .dropdown-menu {
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow);
-  font-size: 0.78rem;
+.csm-current-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-.chat-sessionbar .dropdown-item {
+.csm-pill {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.csm-pill--busy {
+  background: rgba(110, 127, 78, 0.16);
+  color: var(--c-review);
+}
+.csm-pill[hidden],
+.csm-panel[hidden],
+.csm-batchbar[hidden],
+.csm-confirm[hidden],
+.csm-empty[hidden] {
+  display: none;
+}
+.csm-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(217, 160, 60, 0.22);
   color: var(--ink);
 }
 
-.chat-sessionbar .dropdown-item:hover {
-  background: rgba(255, 255, 255, 0.55);
+/* 按钮：安静为主，只有「新建」用实心陶土橙建立主次 */
+.csm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  color: var(--ink);
+  background: none;
+  white-space: nowrap;
+  transition: background 120ms ease-out, border-color 120ms ease-out,
+    color 120ms ease-out, transform 100ms ease-out;
+}
+.csm-btn:hover {
+  transform: translateY(-1px);
+}
+.csm-btn:active {
+  transform: translateY(0) scale(0.97);
+}
+.csm-btn--ghost {
+  border-color: rgba(59, 47, 39, 0.2);
+  background: rgba(253, 248, 240, 0.5);
+}
+.csm-btn--ghost:hover {
+  border-color: var(--c-main);
+  color: var(--c-main);
+}
+.csm-btn--solid {
+  background: var(--c-main);
+  color: #fdf8f0;
+}
+.csm-btn--solid:hover {
+  background: #a94f31;
+}
+.csm-btn--text {
+  color: var(--c-main);
+  padding: 4px 6px;
+}
+.csm-btn--text:hover {
+  background: rgba(194, 96, 62, 0.08);
+}
+.csm-btn--danger {
+  color: var(--c-main);
+  border-color: rgba(194, 96, 62, 0.4);
+}
+.csm-btn--danger:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+.csm-btn--danger-solid {
+  background: var(--c-main);
+  color: #fdf8f0;
+}
+.csm-btn--danger-solid:hover {
+  background: #a94f31;
+}
+.csm-btn--danger-solid:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+.csm-icon-btn {
+  display: inline-flex;
+  padding: 5px;
+  border-radius: 8px;
+  border: 0;
+  background: none;
+  color: rgba(59, 47, 39, 0.6);
+  cursor: pointer;
+  transition: background 120ms ease-out, color 120ms ease-out;
+}
+.csm-icon-btn:hover {
+  background: rgba(59, 47, 39, 0.08);
+  color: var(--ink);
+}
+.csm-icon-btn.is-armed {
+  background: rgba(194, 96, 62, 0.12);
+  color: var(--c-main);
+}
+.csm-armed-text {
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.csm :is(button, [role="option"]):focus-visible {
+  outline: 2px solid var(--c-main);
+  outline-offset: 2px;
 }
 
-.chat-sessionbar .dropdown-item.text-danger:hover {
+/* 历史面板：覆盖在聊天区上方，不占布局高度；关闭后聊天区高度原样恢复 */
+.csm-panel {
+  position: absolute;
+  top: 100%;
+  left: 8px;
+  right: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: rgba(253, 248, 240, 0.95);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(59, 47, 39, 0.12);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px rgba(59, 47, 39, 0.18);
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+  pointer-events: none;
+  overflow: hidden;
+}
+.csm-panel.is-open {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.csm-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px 8px;
+}
+.csm-panel-title {
+  flex: 1;
+  font-size: 15px;
+  color: var(--ink);
+  font-family: "LXGW WenKai Screen", "霞鹜文楷", serif;
+}
+.csm-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 8px 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.csm-list::-webkit-scrollbar {
+  width: 8px;
+}
+.csm-list::-webkit-scrollbar-thumb {
+  background: rgba(59, 47, 39, 0.18);
+  border-radius: 8px;
+}
+.csm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 52px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  cursor: pointer;
+  position: relative;
+  transition: background 120ms ease-out;
+}
+.csm-item + .csm-item {
+  border-top: 1px solid rgba(59, 47, 39, 0.06);
+}
+.csm-item:hover {
+  background: rgba(194, 96, 62, 0.06);
+}
+.csm-item.is-current {
+  background: rgba(194, 96, 62, 0.09);
+  cursor: default;
+}
+.csm-item.is-selected {
+  background: rgba(217, 160, 60, 0.14);
+}
+.csm-item.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.csm-item-check {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--c-main);
+  flex: 0 0 auto;
+  margin: 0;
+}
+.csm-item-check:disabled {
+  cursor: not-allowed;
+}
+.csm-item-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.csm-item-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.csm-item-meta {
+  display: block;
+  font-size: 12px;
+  color: rgba(59, 47, 39, 0.55);
+  margin-top: 2px;
+}
+.csm-item-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: rgba(194, 96, 62, 0.12);
+  color: var(--c-main);
+}
+.csm-item-tag--busy {
+  background: rgba(110, 127, 78, 0.16);
+  color: var(--c-review);
+}
+.csm-item-actions {
+  display: flex;
+  gap: 2px;
+  flex: 0 0 auto;
+  /* 不藏死：之前用户就找不到改名/删除。淡显 30%，悬停/聚焦再提亮，
+     既保留"以标题为主"的层级，也保证一眼能看见有两个操作。 */
+  opacity: 0.3;
+  transition: opacity 120ms ease-out;
+}
+.csm-item:hover .csm-item-actions,
+.csm-item:focus-within .csm-item-actions {
+  opacity: 1;
+}
+.csm-busy-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-review);
+  flex: 0 0 auto;
+  animation: csm-pulse 1.4s ease-in-out infinite;
+}
+@keyframes csm-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.5); opacity: 0.5; }
+}
+.csm-empty {
+  padding: 24px 16px 28px;
+  text-align: center;
+  font-size: 13px;
+  color: rgba(59, 47, 39, 0.55);
+}
+.csm-batchbar,
+.csm-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid rgba(59, 47, 39, 0.1);
+}
+.csm-batch-info {
+  flex: 1;
+  font-size: 12.5px;
+  color: rgba(59, 47, 39, 0.7);
+}
+.csm-confirm {
+  background: rgba(194, 96, 62, 0.08);
+  border-radius: 0 0 16px 16px;
+  font-size: 12.5px;
+  color: var(--c-main);
+}
+.csm-confirm span {
+  flex: 1;
+}
+@media (hover: none) {
+  .csm-item-actions {
+    opacity: 0.6;
+  }
+}
+@media (max-width: 380px) {
+  .csm-bar {
+    gap: 5px;
+    padding: 0 0.35rem;
+  }
+  .csm-btn {
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+  .csm-current-title {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .csm-panel,
+  .csm-btn,
+  .csm-current,
+  .csm-item {
+    transition: none;
+  }
+  .csm-busy-dot {
+    animation: none;
+  }
+  .csm-btn:hover,
+  .csm-btn:active,
+  .csm-current:active {
+    transform: none;
+  }
 }
 
 .chat-log {
