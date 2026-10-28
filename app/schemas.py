@@ -287,9 +287,10 @@ class ToggleResult(BaseModel):
     task: PlanTaskView
     writebacks: list[WritebackView] = []
     plan: PlanDetail
-    # 本次是否因"步骤全勾完"而自动把父任务勾上了（只改勾选+进度，未回写）。
+    # 本次是否因"步骤全勾完"而自动把父任务勾上了（v4.27 起：勾满步骤会连回写一起做）。
     auto_checked: bool = False
-    # 父任务已勾、有 src、但还没回写过 → 前端提示"要不要回写学习路线"，由用户点确认。
+    # 历史遗留字段：v4.16~v4.26 靠它让前端弹【回写路线】确认按钮。v4.27 起勾满步骤已自动回写，
+    # 本字段恒为 False，仅为兼容旧前端缓存保留，别再依赖它。
     suggest_writeback: bool = False
     # 勾选「今日一题」时的记账结果（写成功/台账已有/Excel 占用/取消勾选保留台账）。
     notices: list[str] = []

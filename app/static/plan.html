@@ -852,9 +852,9 @@
         markDockUnread(`「${title}」拆解完成`);
       }
 
-      /* 勾一条小步骤。后端已做步骤↔任务双向同步：全勾完会自动把父任务勾上（只改勾选+进度，
-         不回写），并回 suggest_writeback 表示"这条有来源、还没回写过"——是否回写学习路线
-         由用户点【回写路线】决定，不静默改规划文档。 */
+      /* 勾一条小步骤。后端已做步骤↔任务双向同步：全勾完会自动勾父任务并【自动回写学习路线】
+         （和直接点父框同一条路，v4.27 起不再弹那个容易漏点的确认按钮）；取消步骤时若父任务
+         还没被回写过就自动反勾，已回写的不动，避免误伤真源。 */
       async function toggleStep(line, index) {
         if (plan && plan.date_state === "future") {
           showNotice("warn", "未来日期不能勾选");
@@ -865,29 +865,27 @@
           const res = await apiPatch(`/api/plans/${day}/tasks/${line}/steps/${index}`, {});
           plan = res.plan;
           render(); // 任务勾选与进度环随步骤联动即时更新
+          const parts = [];
+          let bad = false;
           if (res.notices && res.notices.length) {
-            const kind = res.notices.some((n) => /未写入|失败/.test(n)) ? "warn" : "ok";
-            showNotice(kind, res.notices.map(esc).join("<br>"));
+            parts.push(res.notices.map(esc).join("<br>"));
+            if (res.notices.some((n) => /未写入|失败/.test(n))) bad = true;
           }
-          if (res.suggest_writeback) {
-            const t = findTask(line);
-            showNotice(
-              "ok",
-              `「${esc(t ? t.title : "这条任务")}」步骤已全部完成，任务也自动标完成了。要不要把完成状态回写到学习路线？
-               <button class="btn btn-sm btn-primary ms-2" onclick="writebackTask(${line})">回写路线</button>`
-            );
+          const wb = (res.writebacks || [])[0];
+          if (wb) {
+            if (wb.status === "ok") parts.push(`已回写：<b>${esc(wb.file)}</b> 第 ${wb.line} 行`);
+            else if (wb.status === "insufficient")
+              parts.push(`还差 <b>${wb.remaining}</b> 次未排，暂时不回写规划文档`);
+            else if (wb.status === "failed") {
+              parts.push(`回写失败：${esc(wb.reason || "")}`);
+              bad = true;
+            }
           }
+          if (parts.length) showNotice(bad ? "warn" : "ok", parts.join("<br>"));
         } catch (e) {
           showError(e);
           load();
         }
-      }
-
-      /* 点【回写路线】：任务已勾，这里只补触发回写（后端 writeback 默认 true）。
-         回写结果由 toggle() 里那套提示负责显示。 */
-      function writebackTask(line) {
-        document.getElementById("noticeHost").innerHTML = "";
-        toggle(line, true);
       }
 
       // ---------------------------------------------------------- 交互

@@ -1450,11 +1450,11 @@ def toggle_step(
 ) -> ToggleResult:
     """勾选 / 取消勾选一条任务的第 index 个小步骤（0-based，按文件里的先后顺序）。
 
-    步骤↔任务双向同步（只改勾选与进度，绝不自动回写学习路线）：
-      · 步骤全勾完而任务没勾 → 自动把任务勾上（回写仍交给前端确认后单独触发）；
+    步骤↔任务双向同步（v4.27 起：勾满步骤 = 直接勾父任务，一并自动回写）：
+      · 步骤全勾完而任务没勾 → 自动勾上父任务 + 自动回写学习路线（和点父框完全一致，
+        不再依赖一个一闪而过、容易漏点的【回写路线】确认按钮）；
       · 有步骤没勾完而任务勾了、且这条任务没被程序回写过（无 wb 标记）→ 自动取消任务；
-        若任务带 wb（回写是用户确认过的），就不反勾，避免误伤已写进规划文档的进度。
-    步骤不是任务：只动计划文件本身；回写与否由 suggest_writeback 提示、用户点确认才发生。
+        若任务带 wb（已写进规划文档），就不反勾、也不撤销回写，避免误伤真源进度。
     失败时：400 未来日期不能勾 / 409 行号或下标对不上。
     """
     _check_day(date)
@@ -1471,14 +1471,21 @@ def toggle_step(
     if task.steps:
         all_done = all(s.checked for s in task.steps)
         if all_done and not task.checked:
-            task = mdio.toggle_plan_task(date, line)  # 勾上父任务（无回写）
+            task = mdio.toggle_plan_task(date, line)  # 勾上父任务
             auto_checked = True
         elif not all_done and task.checked and not task.wb:
             task = mdio.toggle_plan_task(date, line)  # 取消父任务（无回写、无撤销）
             auto_unchecked = True
 
-    # 任务已勾、有 src、但还没回写过 → 让前端提示"要不要回写学习路线"，由用户点确认。
-    suggest_writeback = bool(task.checked and task.src and not task.wb)
+    # 勾满步骤带动父任务完成 → 与"直接点父框"同一条路：自动回写学习路线。
+    writebacks: list[WritebackView] = []
+    if auto_checked and task.checked and task.src:
+        plan_dir = _plan_dir(db)
+        writebacks.append(_wb_view(mdio.writeback(plan_dir, task.src, task.title)))
+        # 回写会给这一行追加 wb 标记，重读一次拿最新状态回给前端
+        task = next(
+            (t for t in mdio.parse_plan(mdio.read_plan(date) or "") if t.line == line), task
+        )
 
     # 步骤全勾带动的「今日一题」父任务同样要记账；取消则只提示台账保留。
     notices: list[str] = []
@@ -1490,10 +1497,10 @@ def toggle_step(
 
     return ToggleResult(
         task=_view(task),
-        writebacks=[],
+        writebacks=writebacks,
         plan=_plan_detail(date, db),
         auto_checked=auto_checked,
-        suggest_writeback=suggest_writeback,
+        suggest_writeback=False,  # 回写已自动完成，不再需要前端确认按钮
         notices=notices,
     )
 
