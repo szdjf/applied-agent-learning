@@ -12,18 +12,30 @@
    ========================================================================== */
 
 :root {
-  /* 玻璃：带一点米白暖调，和秋日壁纸同温 */
-  --glass: rgba(255, 251, 243, 0.6);
-  --glass-soft: rgba(255, 250, 240, 0.44);
-  --glass-line: rgba(255, 248, 236, 0.5);
-  --glass-blur: blur(20px) saturate(125%);
+  /* 玻璃：带一点米白暖调，和秋日壁纸同温
+     ⚠️ 2026-11-04 按 Kimi 视觉评审改：0.6 → 0.88。
+     原因：壁纸是亮调动漫图（白毛角色 + 枫叶），0.6 的不透明度等于"赌壁纸不抢戏"——
+     实测赌输了：角色的脸/头发高光正落在卡片内容区，文字对比度不到 3:1，
+     卡片边界完全看不见，整页像糊了一层雾。Kimi 的原话："要么把卡片做实，
+     要么把壁纸赶出内容区，二选一，别继续微调透明度。" 这里选"把卡片做实"（不动版式）。 */
+  --glass: rgba(255, 252, 246, 0.88);
+  /* 次级玻璃（斑马纹/内嵌块）跟着提，不然会和主卡片分成两个世界 */
+  --glass-soft: rgba(255, 250, 240, 0.72);
+  /* 亮描边把玻璃边"勾"出来——原来的 0.5 暖白在亮壁纸上等于没有边界 */
+  --glass-line: rgba(255, 255, 255, 0.66);
+  /* saturate 125% → 115%：高饱和叠在暖壁纸上会泛橙，降下来更干净 */
+  --glass-blur: blur(24px) saturate(115%);
   --shadow-sm: 0 2px 8px rgba(74, 50, 32, 0.14);
-  --shadow: 0 10px 30px rgba(74, 50, 32, 0.22);
+  /* 卡片阴影加重：做实之后需要一点浮起感，否则和壁纸糊在一起 */
+  --shadow: 0 4px 24px rgba(58, 42, 28, 0.18), 0 1px 3px rgba(58, 42, 28, 0.12);
   --shadow-lg: 0 18px 44px rgba(74, 50, 32, 0.3);
 
-  /* 文字：深棕墨 + 浅棕灰，不再是冷蓝黑 */
+  /* 文字：深棕墨 + 浅棕灰，不再是冷蓝黑
+     ⚠️ 2026-11-04 按 Kimi 评审改：#7c6b5c → #5d4c3e。
+     原因：次要文字（"选题依据…"那行小字）在亮壁纸上对比度估不到 3:1，几乎不可读。
+     加深后在 0.88 不透明卡片上约 5.5:1，达到 WCAG AA。 */
   --ink: #3b2f27;
-  --ink-soft: #7c6b5c;
+  --ink-soft: #5d4c3e;
 
   /* 三个方向的强调色（贯穿进度条 / 分组标题 / 标签）：
      主线=陶土橙（枫叶），支线=暖灰棕，复习=橄榄绿 */
@@ -60,7 +72,11 @@ body {
   background-image: linear-gradient(140deg, #7d5c40 0%, #a87a4e 55%, #c28452 100%);
 }
 
-/* 壁纸层：轻微虚化，把壁纸推远一档，前景文字就不会和背景"抢戏" */
+/* 壁纸层：轻微虚化，把壁纸推远一档，前景文字就不会和背景"抢戏"
+   ⚠️ 2026-11-04 按 Kimi 评审改：blur(4px) saturate(1.05) → blur(6px) brightness(0.82) saturate(0.8)。
+   原因：这张壁纸是**亮调**动漫图（白毛角色高光接近纯白）。只"虚化"不"压暗"的话，
+   高光依旧能穿透半透明卡片。Kimi 指出"给壁纸降亮降饱和，比提高卡片更有效且不闷"——
+   压暗壁纸不会让内容区变闷（闷是卡片的事），但能从根本上削弱抢戏。 */
 body::before {
   content: "";
   position: fixed;
@@ -69,18 +85,32 @@ body::before {
   background-image: var(--bg-image, none);
   background-size: cover;
   background-position: center;
-  filter: blur(4px) saturate(1.05);
+  filter: blur(6px) brightness(0.82) saturate(0.8);
 }
 
-/* 蒙版层：上浅下深，压住壁纸的高光，保证卡片与文字有稳定对比 */
+/* 蒙版层：压住壁纸的高光，保证卡片与文字有稳定对比
+   ⚠️ 2026-11-04 按 Kimi 评审改：原先是"上浅下深"的均匀渐变。
+   Kimi 指出要**反转重心**：让内容主区域（中间）最暗，上下略亮 ——
+   这样压暗的是"真正有文字的地方"，而不是白白压暗页脚。
+   另外把最上面那层 radial 的白色高光去掉（它反而在顶部加亮，与目标相反）。 */
 body::after {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
   background:
-    radial-gradient(130% 70% at 50% 0%, rgba(255, 255, 255, 0.12), transparent 62%),
-    linear-gradient(180deg, rgba(58, 42, 28, 0.24) 0%, rgba(58, 42, 28, 0.46) 100%);
+    radial-gradient(
+      120% 80% at 50% 42%,
+      rgba(43, 31, 20, 0.46) 0%,
+      rgba(43, 31, 20, 0.3) 55%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(43, 31, 20, 0.34) 0%,
+      rgba(43, 31, 20, 0.52) 45%,
+      rgba(43, 31, 20, 0.42) 100%
+    );
 }
 
 body[data-bg="plan"] {
@@ -691,7 +721,9 @@ body[data-bg="usage"] {
 code.path {
   padding: 0.1rem 0.4rem;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.5);
+  /* ⚠️ 2026-11-04：0.5 → 0.82。它在提示条内部，提示条做实后这里也要跟上，
+     否则路径码还是"透到底"。 */
+  background: rgba(255, 255, 255, 0.82);
   color: #8f3f22;
   font-size: 0.92em;
 }
@@ -708,8 +740,11 @@ code.path {
   vertical-align: middle;
 }
 
-/* --------------------------------------------------------- 提示 / 通知条 */
-
+/* 提示 / 通知条
+   ⚠️ 2026-11-04 全部提高不透明度：0.6/0.66 → 0.94。
+   原因：这个提示条**不在任何卡片里**，直接叠在壁纸上。原来的 0.6 透明度下
+   壁纸透过来，正文几乎不可读（实测截图里"计划已存至…"那一条完全看不清）——
+   而这是用户需要读的**功能提示**，不是装饰。 */
 .notice {
   display: flex;
   align-items: flex-start;
@@ -717,26 +752,26 @@ code.path {
   margin-top: 0.75rem;
   padding: 0.7rem 0.85rem;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.6);
-  border: 1px solid var(--glass-line);
+  background: rgba(255, 252, 246, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.7);
   font-size: 0.82rem;
   box-shadow: var(--shadow-sm);
   animation: rise 0.3s ease both;
 }
 
 .notice-ok {
-  background: rgba(228, 238, 208, 0.66);
-  color: #57653b;
+  background: rgba(233, 241, 216, 0.94);
+  color: #4d5c33;
 }
 
 .notice-warn {
-  background: rgba(254, 243, 199, 0.66);
-  color: #7c4a03;
+  background: rgba(253, 244, 205, 0.94);
+  color: #6f4203;
 }
 
 .notice-err {
-  background: rgba(254, 226, 226, 0.66);
-  color: #a01a1a;
+  background: rgba(253, 231, 231, 0.94);
+  color: #951717;
 }
 
 .notice .close {

@@ -6,9 +6,9 @@ from bs4 import BeautifulSoup
 from langgraph.types import Command
 
 # 直接复用你刚才跑通的 w4_01 状态机！
-from w4_01_agent import AgentState, ScrapeDiagnosisReport, build_graph
+from app.agent import AgentState, ScrapeDiagnosisReport, build_graph
 
-CONFIG_PATH = Path(__file__).with_name("selectors.json")
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "selectors.json"
 
 
 def run_deterministic_scraper(cfg: dict) -> tuple[bool, dict]:

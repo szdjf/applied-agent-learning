@@ -537,7 +537,7 @@ def test_llm(payload: LLMIn, db: Session = Depends(get_db)) -> LLMTestOut:
     try:
         with agent.scene("测试"):  # 点【测试】也会烧 token，账上要能区分出来
             reply = agent.call_llm(
-                [{"role": "user", "content": "只回复两个字：可用"}], json_mode=False, llm=llm
+                [{"role": "user", "content": "只回复两个字：akamai可用"}], json_mode=False, llm=llm
             )
     except agent.AgentError as e:
         # 502：错在对面（地址不通 / Key 不对 / 模型名不存在），不在我们的代码

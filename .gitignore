@@ -13,6 +13,9 @@
 *.db
 *.sqlite3
 *.log
+*.jsonl
+logs/
+.tmp/
 
 # ---------- Python ----------
 __pycache__/

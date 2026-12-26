@@ -13,10 +13,12 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
 # ★ 一行导入你刚亲手写好的 4 把专业爬虫工具！
-from scraper_tools import build_openai_tools, run_tool_safely
+from app.tools.scraper import build_openai_tools, run_tool_safely
 
 # 自动向上找上一级 实践项目/.env，不用复制两份密钥
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env")
+load_dotenv(PROJECT_ROOT.parent / ".env")  # 回退读取共享 实践项目/.env
 
 primary_client = OpenAI(api_key=os.getenv("GLM_API_KEY"), base_url=os.getenv("GLM_BASE_URL"))
 PRIMARY_MODEL = os.getenv("GLM_MODEL", "glm-4-flash")

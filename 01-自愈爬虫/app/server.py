@@ -1,7 +1,6 @@
 """W5 Agent HTTP 服务：直接复用 W4 LangGraph 状态机，提供同步接口 + SSE 流式进度接口。"""
 
 import json
-import sys
 import uuid
 from pathlib import Path
 
@@ -11,13 +10,9 @@ from pydantic import BaseModel, Field, field_validator
 from datetime import datetime
 
 import time
-LOG_DIR = Path(__file__).parent / "logs"
+LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
 
-# 把同级的 w4_smart_scraper 加入导包路径，直接复用你写好的状态机与工具箱！
-W4_DIR = Path(__file__).resolve().parents[1] / "w4_smart_scraper"
-sys.path.insert(0, str(W4_DIR))
-
-from w4_01_agent import AgentState, ScrapeDiagnosisReport, build_graph  # noqa: E402
+from app.agent import AgentState, ScrapeDiagnosisReport, build_graph
 
 api = FastAPI(title="自愈爬虫与反爬诊断 Agent 服务", version="1.0.0")
 agent_graph = build_graph()  # 服务启动时编译一次状态图，所有请求复用
@@ -144,7 +139,7 @@ def scrape_stream(req: ScrapeRequest):
             trace.write("request_done")
             yield f"data: {json.dumps({'request_id': request_id, 'event': 'done'}, ensure_ascii=False)}\n\n"
         except Exception as e:
-            trace.write("error")
+            trace.write("error", detail=str(e))
             yield f"data: {json.dumps({'request_id': request_id, 'event': 'error', 'detail': str(e)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
