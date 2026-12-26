@@ -25,7 +25,7 @@
 └── README.md                 # 本说明文档
 ```
 
-> 本地运行时优先读取本目录 `.env`，不存在时自动回退读取仓库根目录 `.env`。
+> 本地运行时优先读取本目录 `.env`，不存在时自动回退读取上一级目录（`实践项目/`）的 `.env`。
 
 ---
 
@@ -33,7 +33,7 @@
 
 ```powershell
 # 进入项目目录（确保以标准 Python 包路径导入 app.*）
-cd 01-自愈爬虫
+cd AI-Study/实践项目/01-自愈爬虫
 
 # 1. 安装依赖（首次使用需安装 Chromium）
 pip install -r requirements.txt

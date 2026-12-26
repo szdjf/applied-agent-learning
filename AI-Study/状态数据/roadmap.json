@@ -1,0 +1,367 @@
+{
+  "schema_version": "1.0.0",
+  "long_term_goal": {
+    "raw_goal": "滚雪球实战第二周期：用户独立手写 W1-W5 老底子，叠加 RAG（分块/向量/混合检索/Eval）打造混淆 JS 逆向知识库 Agent",
+    "verifiable_outcomes": {
+      "knowledge": [
+        "能讲清文档分块（定长/标题语义/重叠窗口）对召回质量的影响",
+        "能解释 Embedding 向量检索原理及其在精准缩写词上的盲区",
+        "能阐述 BM25 + 向量混合检索与 RRF 融合打分的优势",
+        "能设计 RAG 黄金评测集（Eval）并衡量 Hit@K / 召回率"
+      ],
+      "application": [
+        "不抄旧代码，独立搭出 Tool Registry + Pydantic + 容错网关 + LangGraph 骨架",
+        "构建面向 66 篇本地 JS 逆向笔记的混合检索引擎",
+        "将检索封成 Agent 工具接入 LangGraph 状态机并封装为 FastAPI 服务"
+      ],
+      "artifacts": [
+        "完成「混淆 JS 逆向辅助与知识库 Agent」（实践项目/02-逆向RAG助手/）+ RAG Eval 评测报告"
+      ],
+      "time_boundary": "2026-12-27 ~ 2027-01-31（约 5 周，每周 2~3 小时弹性推进）",
+      "acceptance_criteria": "老底子全部由用户独立手写通过 Code Review；15 条逆向黄金评测题验证混合检索优于纯向量或纯关键词；端到端服务可跑通"
+    }
+  },
+  "current_cycle": {
+    "cycle_id": "cycle-2",
+    "title": "滚雪球实战：RAG + 逆向知识库 Agent",
+    "start_date": "2026-12-27",
+    "end_date": "2027-01-31",
+    "daily_minutes": 0,
+    "weekly_minutes": 150,
+    "note": "老东西由用户独立手写巩固，新东西（RAG）由导师按速查表与增量块逐一拆解带学"
+  },
+  "domain_map": {
+    "knowledge_map": [
+      {
+        "concept": "文档分块（Chunking）",
+        "layer": "基础概念",
+        "prerequisites": [],
+        "description": "定长切分、按 Markdown 标题语义切分、Overlap 重叠窗口"
+      },
+      {
+        "concept": "Embedding 与向量数据库",
+        "layer": "基础概念",
+        "prerequisites": [
+          "文档分块（Chunking）"
+        ],
+        "description": "文本向量化、余弦相似度、本地向量库入库与 Top-K 召回"
+      },
+      {
+        "concept": "混合检索（Hybrid Search）",
+        "layer": "系统原理",
+        "prerequisites": [
+          "Embedding 与向量数据库"
+        ],
+        "description": "向量语义检索 + BM25 关键词检索 + RRF 融合排序"
+      },
+      {
+        "concept": "RAG 评测（Eval）",
+        "layer": "标准工作流",
+        "prerequisites": [
+          "混合检索（Hybrid Search）"
+        ],
+        "description": "黄金问答集、Hit@K、失败样例归因与调优回归"
+      }
+    ],
+    "tool_map": [
+      {
+        "category": "Embedding",
+        "tools": [
+          "智谱 embedding-3 / OpenAI 兼容"
+        ],
+        "selection_principle": "直接复用现有 GLM API Key，零额外门槛"
+      },
+      {
+        "category": "向量存储",
+        "tools": [
+          "Chroma / NumPy 本地持久化"
+        ],
+        "selection_principle": "66 篇笔记规模极小，先用轻量方案吃透底层原理"
+      },
+      {
+        "category": "关键词检索",
+        "tools": [
+          "rank-bm25"
+        ],
+        "selection_principle": "经典 BM25，补足向量对 rs5/_0x 等精确逆向术语的盲区"
+      }
+    ],
+    "runtime_model": "用户提问逆向问题 → FastAPI → LangGraph 状态机 → Agent 调 search_reverse_notes（BM25+向量混合检索 66 篇笔记）→ 引用真实案例编号与片段生成结构化建议 → 返回结果并记 JSONL 日志"
+  },
+  "stages": [
+    {
+      "stage_id": "c2-s1",
+      "title": "老东西复健（用户独立手写）",
+      "description": "不抄旧代码，亲手搭出新项目骨架",
+      "week": "W1",
+      "four_questions": {
+        "why_now": "巩固第一周期肌肉记忆",
+        "what_can_do": "独立写完工程底座",
+        "how_to_prove": "通过导师 Code Review",
+        "why_next_depends": "RAG 工具要挂载在这个底座上"
+      },
+      "acceptance": "骨架跑通并通过评审"
+    },
+    {
+      "stage_id": "c2-s2",
+      "title": "RAG 底层打穿",
+      "description": "分块、Embedding、向量库、BM25 混合检索",
+      "week": "W2-W3",
+      "four_questions": {
+        "why_now": "RAG 是 Agent 落地最高频核心能力",
+        "what_can_do": "搭出 66 篇逆向笔记混合检索引擎",
+        "how_to_prove": "能搜出精准案例并对比召回差异",
+        "why_next_depends": "S3 要把检索引擎封成 Agent 工具"
+      },
+      "acceptance": "混合检索脚本实测跑通"
+    },
+    {
+      "stage_id": "c2-s3",
+      "title": "Agent 融合与 RAG Eval",
+      "description": "工具接入 + 黄金评测集回归",
+      "week": "W4",
+      "four_questions": {
+        "why_now": "让 Agent 自主决定何时检索并量化效果",
+        "what_can_do": "端到端查笔记解答逆向问题 + 跑 Eval",
+        "how_to_prove": "15 条黄金评测集对比报告",
+        "why_next_depends": "S4 服务化对外暴露"
+      },
+      "acceptance": "Eval 跑出量化指标"
+    },
+    {
+      "stage_id": "c2-s4",
+      "title": "服务化与第二周期收官",
+      "description": "独立接回 FastAPI SSE + 模拟面试",
+      "week": "W5",
+      "four_questions": {
+        "why_now": "形成第二个企业级完整作品",
+        "what_can_do": "交付可演示的 RAG 服务并扛住追问",
+        "how_to_prove": "接口实测 + 面试答辩",
+        "why_next_depends": "第二周期交付"
+      },
+      "acceptance": "服务运行 + 模拟面试过关"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t2c-1",
+      "stage_id": "c2-s1",
+      "topic": "老东西复健",
+      "title": "独立搭建项目骨架（Pydantic+双模型网关+注册表+LangGraph）",
+      "learning_outcome": "不照抄旧代码，亲手实现 02-逆向RAG助手 基础底座",
+      "estimated_minutes": 60,
+      "planned_date": "2026-12-27",
+      "prerequisites": [],
+      "status": "active",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "独立完成骨架并提交导师 Code Review"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "实战项目",
+      "resources": [],
+      "post_study_output": "02-逆向RAG助手 基础骨架代码"
+    },
+    {
+      "id": "t2c-2",
+      "stage_id": "c2-s2",
+      "topic": "文档分块",
+      "title": "66 篇 JS 逆向笔记的分块策略对比实验",
+      "learning_outcome": "理解定长/按 Markdown 标题/重叠窗口三种切分对语义完整性的影响",
+      "estimated_minutes": 45,
+      "planned_date": "2027-01-03",
+      "prerequisites": [
+        "t2c-1"
+      ],
+      "status": "pending",
+      "difficulty": "easy",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "实现 Markdown 标题切分并抽查 3 篇案例切分结果"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "基础概念",
+      "resources": [],
+      "post_study_output": "chunker.py 与切分统计"
+    },
+    {
+      "id": "t2c-3",
+      "stage_id": "c2-s2",
+      "topic": "Embedding与向量检索",
+      "title": "Embedding 向量化 + 本地向量库入库与 Top-K 查询",
+      "learning_outcome": "掌握文本向量化、余弦相似度与 Top-K 召回，亲手观察向量检索的盲区",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-06",
+      "prerequisites": [
+        "t2c-2"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "用 5 组查询词测试召回，记录向量不如关键词的例子"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "基础概念",
+      "resources": [],
+      "post_study_output": "vector_store.py 与测试记录"
+    },
+    {
+      "id": "t2c-4",
+      "stage_id": "c2-s2",
+      "topic": "混合检索",
+      "title": "BM25 + 向量混合检索（RRF 融合打分）",
+      "learning_outcome": "实现关键词+语义双路召回与 RRF 融合排序，解决 rs5/_0x 等精确词漏召回",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-10",
+      "prerequisites": [
+        "t2c-3"
+      ],
+      "status": "pending",
+      "difficulty": "hard",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "实现 hybrid_search 并对比单路 vs 混合排名"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "系统原理",
+      "resources": [],
+      "post_study_output": "hybrid_retriever.py"
+    },
+    {
+      "id": "t2c-5",
+      "stage_id": "c2-s3",
+      "topic": "Agent与RAG融合",
+      "title": "把混合检索封成 tool 接进 LangGraph（附带按需加载示例）",
+      "learning_outcome": "让 Agent 自主判断何时调 search_reverse_notes 并在回答中标注来源案例编号",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-17",
+      "prerequisites": [
+        "t2c-4"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "跑通 3 个真实逆向问题并检查引用案例是否准确"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "实战项目",
+      "resources": [],
+      "post_study_output": "rag_agent.py"
+    },
+    {
+      "id": "t2c-6",
+      "stage_id": "c2-s3",
+      "topic": "RAG评测",
+      "title": "建立 15 条逆向黄金评测集（Eval）并对比召回率",
+      "learning_outcome": "学会用数据说话：量化对比纯向量 vs 纯 BM25 vs 混合检索的 Hit@3",
+      "estimated_minutes": 45,
+      "planned_date": "2027-01-20",
+      "prerequisites": [
+        "t2c-5"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "编写 eval_dataset.json 并跑出 Hit@3 对比表"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [],
+      "post_study_output": "eval_rag.py 与评测报告"
+    },
+    {
+      "id": "t2c-7",
+      "stage_id": "c2-s4",
+      "topic": "服务化复健",
+      "title": "独立接回 FastAPI SSE 流式接口与 request_id 日志",
+      "learning_outcome": "不照抄旧代码，把 RAG Agent 独立封装为可调用 HTTP 微服务",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-24",
+      "prerequisites": [
+        "t2c-6"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "独立写完 server.py 并通过 /docs 与 trace 接口验收"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [],
+      "post_study_output": "server.py"
+    },
+    {
+      "id": "t2c-8",
+      "stage_id": "c2-s4",
+      "topic": "第二周期收官",
+      "title": "项目 README + 模拟面试（RAG 与混合检索专题）",
+      "learning_outcome": "能讲清分块/Embedding/BM25/RRF/Eval 全链路设计权衡",
+      "estimated_minutes": 40,
+      "planned_date": "2027-01-31",
+      "prerequisites": [
+        "t2c-7"
+      ],
+      "status": "pending",
+      "difficulty": "hard",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "完成 5 道 RAG 架构追问模拟面试"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "资源与延伸",
+      "resources": [],
+      "post_study_output": "README + Obsidian 终章笔记"
+    }
+  ],
+  "final_project": {
+    "title": "混淆 JS 逆向辅助与知识库 Agent（RAG 滚雪球第二周期）",
+    "description": "老底子由用户独立手写巩固，新叠加面向 66 篇真实逆向笔记的混合检索 RAG 引擎与 Eval 评测。",
+    "tech_stack": [
+      "Python 3.12",
+      "OpenAI SDK (GLM)",
+      "LangGraph",
+      "Pydantic v2",
+      "FastAPI SSE",
+      "Embedding",
+      "BM25",
+      "RRF"
+    ],
+    "deliverables": [
+      "独立骨架代码",
+      "混合检索引擎",
+      "15题 RAG Eval 报告",
+      "FastAPI 服务",
+      "README + Obsidian 笔记"
+    ]
+  },
+  "updated_at": "2026-12-26T18:25:47+08:00"
+}

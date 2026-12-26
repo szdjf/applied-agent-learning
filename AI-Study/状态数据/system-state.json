@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0.0",
+  "state": "in_session",
+  "onboarding_completed": true,
+  "current_topic": "Agent 开发（第二周期：RAG 与知识库）",
+  "current_date": "2026-12-26",
+  "active_task_id": "t2c-1",
+  "session_id": null,
+  "last_completed_date": "2026-12-26",
+  "updated_at": "2026-12-26T18:22:53+08:00"
+}

@@ -1,0 +1,819 @@
+{
+  "schema_version": "1.0.0",
+  "long_term_goal": {
+    "raw_goal": "掌握企业级 Agent 开发核心能力，并融合爬虫/逆向工作流，做出可展示的完整项目",
+    "verifiable_outcomes": {
+      "knowledge": [
+        "能讲清 ReAct 循环（Reason → Act → Observe）的完整状态流转与终止条件",
+        "能解释 Tool Calling 协议（OpenAI function calling / strict mode）的 JSON Schema 约束解码原理",
+        "能说明 Pydantic 结构化校验在 Agent 中的作用（输入校验、输出约束、错误收敛）",
+        "能阐述显式状态机编排（LangGraph StateGraph）相比隐式 Prompt 链的工程优势与 trade-off",
+        "能描述 Agent 容错机制（工具异常捕获、重试退避、熔断、人工接管断点）的设计原则",
+        "能解释结构化可观测日志（step-level tracing）在生产环境中的作用"
+      ],
+      "application": [
+        "能独立从零手搓一个可运行的 ReAct Agent（不依赖 LangChain 高级封装）",
+        "能用 LangGraph StateGraph 编排一个含条件分支、循环、错误恢复的多步工作流",
+        "能将自定义工具（爬虫/逆向分析）通过 Pydantic Schema 注册到 Agent 工具集",
+        "能用 FastAPI 把 Agent 封装成可部署的异步 HTTP 服务",
+        "能设计 Agent + 爬虫的混合架构（确定性脚本 + AI 决策层）"
+      ],
+      "artifacts": [
+        "完成「具备反爬诊断与规则自愈能力的智能采集 Agent」：确定性爬虫+selectors.json + LangGraph自愈状态机 + HITL审批回写 + FastAPI服务 + 结构化日志"
+      ],
+      "time_boundary": "2026-11-27 ~ 2027-01-18（顺延约11天，每周 2~3 小时，总计约 12~15 小时）",
+      "acceptance_criteria": "项目代码跑通完整闭环（URL 输入 → 自动探测 → 工具调度 → 自主排障 → 结构化输出），能口述每一步工程设计的 why/trade-off"
+    }
+  },
+  "current_cycle": {
+    "cycle_id": "cycle-1",
+    "title": "Agent 工程内核 + 智能爬虫诊断项目",
+    "start_date": "2026-11-27",
+    "end_date": "2027-01-18",
+    "daily_minutes": 0,
+    "weekly_minutes": 150,
+    "note": "每周 2~3 小时，不固定日期，按实际可用时间弹性排课"
+  },
+  "domain_map": {
+    "knowledge_map": [
+      {
+        "concept": "LLM API 调用与消息协议",
+        "layer": "基础概念",
+        "prerequisites": [],
+        "description": "Chat Completions 的 messages 数组结构（system/user/assistant/tool 角色）、temperature/max_tokens 参数含义、OpenAI 兼容协议（DeepSeek/GLM 等国产模型复用同一接口）"
+      },
+      {
+        "concept": "Tool Calling / Function Calling 协议",
+        "layer": "基础概念",
+        "prerequisites": [
+          "LLM API 调用与消息协议"
+        ],
+        "description": "模型如何通过 JSON Schema 声明可调用的工具函数、strict 模式的约束解码原理、tool_calls 返回结构、多轮 tool → assistant 消息流转"
+      },
+      {
+        "concept": "Pydantic v2 结构化校验",
+        "layer": "基础概念",
+        "prerequisites": [],
+        "description": "BaseModel / Field / Validator 在 Agent 中的三个用途：工具参数 Schema 自动生成、LLM 输出结构化约束、运行时数据校验与错误提示"
+      },
+      {
+        "concept": "ReAct 循环（Reason + Act + Observe）",
+        "layer": "系统原理",
+        "prerequisites": [
+          "Tool Calling / Function Calling 协议"
+        ],
+        "description": "Agent 的核心推理循环：LLM 思考 → 选择工具并生成参数 → 执行工具获取观察 → 把结果追加到消息历史 → 再次思考 → 直到终止条件（无 tool_calls / 达到 max_iterations）"
+      },
+      {
+        "concept": "显式状态机编排",
+        "layer": "系统原理",
+        "prerequisites": [
+          "ReAct 循环"
+        ],
+        "description": "用有向图（StateGraph）显式定义节点（Node）、边（Edge）、条件路由（Conditional Edge），解决隐式 Prompt 链不可控的问题。核心概念：State schema / add_messages reducer / 条件路由函数 / START→END 生命周期"
+      },
+      {
+        "concept": "Agent 容错与异常恢复",
+        "layer": "系统原理",
+        "prerequisites": [
+          "ReAct 循环",
+          "显式状态机编排"
+        ],
+        "description": "工具内部异常捕获（返回错误字符串让 LLM 自纠正）、max_iterations 防死循环、指数退避重试、熔断（连续失败降级到人工）、人工接管断点（human-in-the-loop interrupt）"
+      },
+      {
+        "concept": "可观测性与结构化日志",
+        "layer": "标准工作流",
+        "prerequisites": [
+          "ReAct 循环"
+        ],
+        "description": "每一步 Agent 决策的结构化记录（step_id / node / input / output / latency / token_usage / error），用于调试、成本核算和回放分析"
+      },
+      {
+        "concept": "FastAPI 异步服务化",
+        "layer": "标准工作流",
+        "prerequisites": [
+          "ReAct 循环",
+          "Pydantic v2 结构化校验"
+        ],
+        "description": "把 Agent 封装为 HTTP API：async endpoint / 流式 SSE 响应 / 请求校验 / 超时控制 / 健康检查"
+      },
+      {
+        "concept": "Agent + 爬虫融合架构",
+        "layer": "实战项目",
+        "prerequisites": [
+          "显式状态机编排",
+          "Agent 容错与异常恢复",
+          "FastAPI 异步服务化"
+        ],
+        "description": "混合架构设计：确定性爬虫脚本作为 Agent 的 Tool（高效、可控），AI 层负责决策（探测页面类型、选择解析策略、遇到反爬时自主切换方案或上报人工）。Browser Use 等 AI 浏览器代理的原理与定位。"
+      },
+      {
+        "concept": "MCP（Model Context Protocol）",
+        "layer": "工具版图",
+        "prerequisites": [
+          "Tool Calling / Function Calling 协议"
+        ],
+        "description": "AI 界的 USB-C 标准协议：MCP Server 提供 Tools / Resources / Prompts 三种原语，一次封装可被任何 MCP 兼容客户端调用。了解原理与定位即可，本周期不深入开发 MCP Server。"
+      }
+    ],
+    "tool_map": [
+      {
+        "category": "LLM API 客户端",
+        "tools": [
+          "openai（Python SDK，兼容 DeepSeek/GLM/SenseNova）",
+          "httpx（直接 HTTP 调用，理解底层协议）"
+        ],
+        "selection_principle": "优先用 openai SDK 的 OpenAI 兼容模式统一接入多家国产模型，底层用 httpx 理解请求结构"
+      },
+      {
+        "category": "结构化校验",
+        "tools": [
+          "pydantic v2"
+        ],
+        "selection_principle": "工具参数 Schema 自动导出 + LLM 输出约束 + 运行时校验，Agent 开发的基础设施"
+      },
+      {
+        "category": "Agent 编排框架",
+        "tools": [
+          "langgraph（核心学习）",
+          "langchain-core（仅用底层原语，不用高级链）"
+        ],
+        "selection_principle": "LangGraph 是当前生产级 Agent 编排的主流选择，学透它的 StateGraph 核心即可；LangChain 只取底层 messages/tools 类型定义"
+      },
+      {
+        "category": "Web 服务框架",
+        "tools": [
+          "fastapi",
+          "uvicorn"
+        ],
+        "selection_principle": "用户已有 FastAPI 基础，直接复用；Agent 服务化的标准选择"
+      },
+      {
+        "category": "爬虫与浏览器自动化",
+        "tools": [
+          "httpx（HTTP 请求）",
+          "playwright（无头浏览器）",
+          "browser-use（AI 浏览器代理，了解原理）",
+          "parsel / lxml（HTML 解析）"
+        ],
+        "selection_principle": "用户已熟悉的爬虫工具栈作为 Agent 的 Tool 层；browser-use 了解其 observe-think-act 架构思想"
+      },
+      {
+        "category": "日志与可观测",
+        "tools": [
+          "loguru 或 structlog（结构化日志）",
+          "Python logging（标准库）"
+        ],
+        "selection_principle": "选一个结构化日志库即可，重点是设计 Agent step-level 的日志 schema"
+      }
+    ],
+    "runtime_model": "用户输入 URL/任务 → FastAPI 接收请求 → Agent 核心循环（ReAct / StateGraph）开始推理 → LLM 分析任务并选择工具（fetch_page / parse_html / browser_interact / check_antibot 等）→ 工具执行并返回观察结果 → LLM 判断是否需要继续（切换策略/重试/上报人工）→ 结构化输出（提取数据/诊断报告/错误日志）→ 返回给用户"
+  },
+  "stages": [
+    {
+      "stage_id": "stage-1",
+      "title": "Agent 核心引擎：从 API 到手搓 ReAct",
+      "description": "从 LLM API 消息协议出发，理解 Tool Calling 的完整机制，然后不依赖任何框架手搓一个最小 ReAct 循环。这是整个学习的地基。",
+      "week": "W1（11/27 ~ 12/03）",
+      "four_questions": {
+        "why_now": "ReAct 循环是所有 Agent 的核心引擎，不理解它就无法理解后续的编排、容错、服务化",
+        "what_can_do": "能独立写出一个可运行的 ReAct Agent，调用自定义工具完成多步任务",
+        "how_to_prove": "手搓代码跑通：给定一个 URL，Agent 自动决定调用 fetch 工具抓取、parse 工具解析、并返回结构化结果",
+        "why_next_depends": "后续的状态机编排、容错、服务化都建立在 ReAct 循环之上"
+      },
+      "acceptance": "手搓 ReAct Agent 代码能跑通多步工具调用闭环，能口述每一步消息流转的原理"
+    },
+    {
+      "stage_id": "stage-2",
+      "title": "工程化升级：Pydantic 校验 + 结构化输出 + 容错",
+      "description": "把手搓的 ReAct Agent 从 demo 级别提升到工程级别：用 Pydantic 约束工具参数和输出、加入异常处理与重试、加入结构化日志。",
+      "week": "W2（12/04 ~ 12/10）",
+      "four_questions": {
+        "why_now": "裸写的 ReAct 在生产中会遇到 LLM 输出格式错误、工具异常、死循环等问题，必须用工程手段解决",
+        "what_can_do": "Agent 的工具参数有严格 Schema 校验，LLM 输出有结构化约束，工具异常不会崩溃而是自动重试或降级",
+        "how_to_prove": "故意制造工具异常（网络超时、解析失败），Agent 能捕获错误、自动重试或给出诊断信息而不崩溃",
+        "why_next_depends": "状态机编排和服务化都依赖可靠的工具层和错误处理"
+      },
+      "acceptance": "Agent 工具层全部 Pydantic 化，故意注入 3 种错误场景后 Agent 仍能优雅处理"
+    },
+    {
+      "stage_id": "stage-3",
+      "title": "状态机编排：用 LangGraph 重构 Agent",
+      "description": "引入 LangGraph StateGraph，把手搓的 ReAct 循环重构为显式状态机，加入条件路由、循环控制、人工接管断点。理解为什么企业级 Agent 需要显式编排。",
+      "week": "W3（12/11 ~ 12/17）",
+      "four_questions": {
+        "why_now": "手搓循环在复杂场景下（多分支、条件判断、需要人工审批）变得不可维护，显式状态机是生产标配",
+        "what_can_do": "能用 LangGraph 编排含条件分支、循环、checkpoint 和 human-in-the-loop 的 Agent 工作流",
+        "how_to_prove": "用 LangGraph 重写反爬诊断 Agent，加入「遇到 CAPTCHA 时暂停等待人工处理」的 interrupt 节点",
+        "why_next_depends": "服务化和完整项目都基于 LangGraph 编排"
+      },
+      "acceptance": "LangGraph 版 Agent 跑通，含至少 1 个条件分支和 1 个 human-in-the-loop 断点"
+    },
+    {
+      "stage_id": "stage-4",
+      "title": "Agent + 爬虫融合：智能工具集与混合架构",
+      "description": "设计并实现完整的爬虫工具集（HTTP 抓取、HTML 解析、反爬检测、浏览器渲染），接入 Agent 工具注册体系。设计确定性脚本 + AI 决策层的混合架构。",
+      "week": "W4（12/18 ~ 12/24）",
+      "four_questions": {
+        "why_now": "前 3 周搭好了 Agent 引擎和编排，现在需要把你擅长的爬虫能力作为高质量工具接入",
+        "what_can_do": "Agent 能根据页面特征自主选择 HTTP 直抓 vs 无头浏览器渲染，遇到反爬自动切换策略",
+        "how_to_prove": "给 Agent 分别输入静态页面和 JS 渲染页面，它能自主选择正确的抓取工具并返回解析结果",
+        "why_next_depends": "完整项目的核心价值就在于工具集的丰富度和 Agent 的决策质量"
+      },
+      "acceptance": "至少 4 个爬虫工具注册到 Agent，Agent 能在不同页面类型间自主切换策略"
+    },
+    {
+      "stage_id": "stage-5",
+      "title": "服务化与可观测：FastAPI 部署 + 结构化日志",
+      "description": "把完整的 Agent 封装为 FastAPI 异步服务，加入流式响应、请求校验、超时控制、step-level 结构化日志。",
+      "week": "W5（12/25 ~ 12/31）",
+      "four_questions": {
+        "why_now": "Agent 能跑但只是本地脚本，企业级必须能作为服务被调用、被监控、被调试",
+        "what_can_do": "Agent 以 HTTP API 对外提供服务，每一步决策都有结构化日志可追溯",
+        "how_to_prove": "通过 curl / Postman 调用 API，观察流式响应和日志输出，验证完整闭环",
+        "why_next_depends": "最终项目交付就是一个可部署的服务"
+      },
+      "acceptance": "FastAPI 服务启动后，通过 HTTP 请求触发完整 Agent 闭环，日志记录每一步"
+    },
+    {
+      "stage_id": "stage-6",
+      "title": "项目收官与知识体系化",
+      "description": "项目打磨（边界case处理、README文档、架构图）+ 整体知识回顾 + 面试/展示准备（口述每一步设计的 why）。了解 MCP 协议定位与 Agent 生态全景。",
+      "week": "W6（01/01 ~ 01/07）",
+      "four_questions": {
+        "why_now": "项目代码已完成，需要打磨成可展示的作品，并体系化所有知识以应对面试追问",
+        "what_can_do": "有一个完整的可展示项目 + 能口述所有工程决策的 why/trade-off + 了解 Agent 生态全景",
+        "how_to_prove": "模拟面试问答（导师扮演面试官追问架构决策）+ 项目 Demo 演示",
+        "why_next_depends": "本周期最终交付"
+      },
+      "acceptance": "项目含 README + 架构图 + 完整 Demo 演示，模拟面试能扛住 5 个连续追问"
+    },
+    {
+      "stage_id": "stage-7",
+      "title": "参考项目精读（knowledge-assistant）：Eval 评测 + RAG + 长期记忆",
+      "description": "在 W6 主线收官后，精读本地参考项目 OthersProject/knowledge-assistant，重点吸收本周期留白的高价值模块：Eval 基准评测与 A/B 实验、Chroma 本地 RAG、跨会话长期记忆与滑动窗口裁剪。",
+      "week": "W7 延伸（12/28 ~ 01/04）",
+      "four_questions": {
+        "why_now": "主线自愈爬虫 Agent 与 FastAPI 服务已成型，趁热补齐企业级 Eval 评测与 RAG/长期记忆，直接提升简历与第二周期逆向知识库落地能力",
+        "what_can_do": "能读懂并复用自动化 Eval 裁判机与 A/B 对比实验设计；掌握 Chroma 向量检索与滑动窗口裁剪的最小实现",
+        "how_to_prove": "输出自愈爬虫迷你 Eval 设计方案 + RAG/记忆精读笔记（为接入 js逆向百例 知识库打底）",
+        "why_next_depends": "作为 Cycle 2（个人逆向知识库 RAG + 自动评测门禁）的直接桥梁"
+      },
+      "acceptance": "完成 knowledge-assistant 核心模块精读笔记，并跑通其 test_core.py / 读懂 eval 报告口径"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1-1",
+      "stage_id": "stage-1",
+      "topic": "LLM API 调用与消息协议",
+      "title": "理解 Chat Completions 消息结构 + DeepSeek/GLM 兼容接入",
+      "learning_outcome": "能用 openai SDK 通过 OpenAI 兼容协议调用 DeepSeek 和 GLM，理解 messages 数组中 system/user/assistant/tool 四种角色的流转规则",
+      "estimated_minutes": 40,
+      "planned_date": "2026-11-27",
+      "prerequisites": [],
+      "status": "completed",
+      "difficulty": "easy",
+      "mastery": 80,
+      "actual_completed_date": "2026-12-03",
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "用 openai SDK 分别调通 DeepSeek 和 GLM API，打印完整的 messages 流转日志"
+      ],
+      "mistake_refs": [
+        "错题本/Tool Calling 与消息协议.md#错题-1",
+        "错题本/Tool Calling 与消息协议.md#错题-2"
+      ],
+      "domain_layer": "基础概念",
+      "resources": [
+        {
+          "url": "https://platform.openai.com/docs/guides/text-generation",
+          "type": "必学",
+          "output": "能手写一个 messages 数组并解释每个角色的作用"
+        },
+        {
+          "url": "https://platform.deepseek.com/api-docs",
+          "type": "必学",
+          "output": "DeepSeek 兼容接入验证"
+        }
+      ],
+      "post_study_output": "一个能同时调通 DeepSeek 和 GLM 的 Python 脚本 + 消息流转理解笔记"
+    },
+    {
+      "id": "t1-2",
+      "stage_id": "stage-1",
+      "topic": "Tool Calling / Function Calling 协议",
+      "title": "深入理解 Tool Calling 协议 + Pydantic Schema 自动生成",
+      "learning_outcome": "能讲清 Tool Calling 的完整协议流程（tools 参数声明 → LLM 返回 tool_calls → 执行工具 → tool 角色消息追加 → 再次调用 LLM），理解 strict 模式的约束解码原理",
+      "estimated_minutes": 50,
+      "planned_date": "2026-11-27",
+      "prerequisites": [
+        "t1-1"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-04",
+      "actual_minutes": null,
+      "adjustment_reason": null,
+      "exercises": [
+        "手写 2 个工具的 JSON Schema，用 Pydantic 自动生成 Schema 对比差异；手动构造一次完整的 tool call 多轮消息流"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "基础概念",
+      "resources": [
+        {
+          "url": "https://platform.openai.com/docs/guides/function-calling",
+          "type": "必学",
+          "output": "能口述 tool calling 完整生命周期"
+        },
+        {
+          "url": "https://docs.pydantic.dev/latest/concepts/json_schema/",
+          "type": "必学",
+          "output": "能用 Pydantic BaseModel 自动导出 JSON Schema"
+        }
+      ],
+      "post_study_output": "2 个用 Pydantic 定义的工具 + 手动构造的完整 tool call 消息流示例代码"
+    },
+    {
+      "id": "t1-3",
+      "stage_id": "stage-1",
+      "topic": "ReAct 循环",
+      "title": "从零手搓 ReAct Agent（不用任何框架）",
+      "learning_outcome": "能不依赖 LangChain/LangGraph，纯用 openai SDK + while 循环手搓一个 ReAct Agent，理解循环的入口、终止条件、消息累积、工具调度的全部细节",
+      "estimated_minutes": 60,
+      "planned_date": "2026-12-06",
+      "prerequisites": [
+        "t1-2"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-06",
+      "actual_minutes": null,
+      "adjustment_reason": "12-05已完成原理与捉虫，get_keywords代码待12-06消化提问后结项",
+      "exercises": [
+        "手搓一个 ReAct Agent，注册 fetch_url 和 parse_html 两个工具，让它自动完成 '抓取百度首页并提取标题' 的多步任务"
+      ],
+      "mistake_refs": [
+        "错题本/ReAct 循环与控制流.md#错题-1",
+        "错题本/ReAct 循环与控制流.md#错题-2",
+        "错题本/ReAct 循环与控制流.md#错题-3",
+        "错题本/Tool Calling 与消息协议.md#错题-3"
+      ],
+      "domain_layer": "系统原理",
+      "resources": [
+        {
+          "url": "https://arxiv.org/abs/2210.03629",
+          "type": "参考",
+          "output": "理解 ReAct 论文核心思想（不需通读）"
+        }
+      ],
+      "post_study_output": "一个可运行的裸 ReAct Agent 脚本（约 80~120 行），能处理至少 2 个工具的多步调用"
+    },
+    {
+      "id": "t2-1",
+      "stage_id": "stage-2",
+      "topic": "Pydantic v2 结构化校验",
+      "title": "用 Pydantic 武装工具层 + LLM 输出约束",
+      "learning_outcome": "所有工具的参数和返回值都用 Pydantic 模型定义，LLM 的最终输出也通过 Pydantic 进行结构化约束与校验",
+      "estimated_minutes": 45,
+      "planned_date": "2026-12-10",
+      "prerequisites": [
+        "t1-3"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-07",
+      "actual_minutes": null,
+      "adjustment_reason": "滚动窗口顺延",
+      "exercises": [
+        "重构 W1 的两个工具，参数和返回值全部 Pydantic 化；新增一个输出 Schema 约束 LLM 最终回复的结构"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "基础概念",
+      "resources": [
+        {
+          "url": "https://docs.pydantic.dev/latest/",
+          "type": "必学",
+          "output": "掌握 BaseModel / Field / validator / model_json_schema 四个核心 API"
+        }
+      ],
+      "post_study_output": "全部工具参数 Pydantic 化的代码 + LLM 输出结构化约束示例"
+    },
+    {
+      "id": "t2-2",
+      "stage_id": "stage-2",
+      "topic": "Agent 容错与异常恢复",
+      "title": "异常处理、重试退避与 max_iterations 防死循环",
+      "learning_outcome": "工具内部异常被捕获并以字符串返回给 LLM 自纠正；加入指数退避重试；max_iterations 防止死循环；连续失败时熔断降级",
+      "estimated_minutes": 50,
+      "planned_date": "2026-12-15",
+      "prerequisites": [
+        "t1-3"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-16",
+      "actual_minutes": null,
+      "adjustment_reason": "12-08~12-14 接单缺席，滚动窗口顺延",
+      "exercises": [
+        "在 fetch_url 工具中模拟网络超时、403 和解析异常，观察 Agent 是否能自主重试或换策略"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "系统原理",
+      "resources": [],
+      "post_study_output": "容错增强版 ReAct Agent 代码，能优雅处理至少 3 种工具异常场景"
+    },
+    {
+      "id": "t2-3",
+      "stage_id": "stage-2",
+      "topic": "可观测性与结构化日志",
+      "title": "为 Agent 每一步添加结构化日志",
+      "learning_outcome": "每次 LLM 调用和工具执行都记录 step_id、node、input、output、latency、token_usage、error 等字段，可用于调试和回放",
+      "estimated_minutes": 30,
+      "planned_date": "2026-12-16",
+      "prerequisites": [
+        "t2-2"
+      ],
+      "status": "completed",
+      "difficulty": "easy",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-17",
+      "actual_minutes": null,
+      "adjustment_reason": "12-08~12-14 接单缺席，滚动窗口顺延",
+      "exercises": [
+        "运行 Agent 一次完整任务，检查日志输出是否包含所有必填字段，能从日志重建完整的推理过程"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [],
+      "post_study_output": "Agent 运行一次任务后输出的完整结构化日志 JSON 示例"
+    },
+    {
+      "id": "t3-1",
+      "stage_id": "stage-3",
+      "topic": "显式状态机编排",
+      "title": "LangGraph StateGraph 核心概念 + 重写 ReAct Agent",
+      "learning_outcome": "理解 StateGraph 的 State/Node/Edge/Conditional Edge 四件套；用 LangGraph 重写手搓的 ReAct Agent，对比隐式循环 vs 显式图编排的差异与 trade-off",
+      "estimated_minutes": 60,
+      "planned_date": "2026-12-19",
+      "prerequisites": [
+        "t2-3"
+      ],
+      "status": "completed",
+      "difficulty": "hard",
+      "mastery": 80,
+      "actual_completed_date": "2026-12-18",
+      "actual_minutes": null,
+      "adjustment_reason": "12-18已完成LangGraph底层原理与7大API，待下次实跑w3_01验收后结项",
+      "exercises": [
+        "用 LangGraph 重写反爬诊断 Agent，对比手搓版本：画出状态转移图，标注每个节点的输入输出"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "系统原理",
+      "resources": [
+        {
+          "url": "https://langchain-ai.github.io/langgraph/",
+          "type": "必学",
+          "output": "能独立用 StateGraph 搭建包含条件分支的 Agent"
+        }
+      ],
+      "post_study_output": "LangGraph 版 Agent 代码 + 手绘/Mermaid 状态转移图 + 与手搓版的对比笔记"
+    },
+    {
+      "id": "t3-2",
+      "stage_id": "stage-3",
+      "topic": "显式状态机编排",
+      "title": "条件路由 + 人工接管断点（Human-in-the-Loop）",
+      "learning_outcome": "加入条件路由（遇到 CAPTCHA 走人工审批分支、遇到 JS 渲染走浏览器分支）和 human-in-the-loop interrupt 节点",
+      "estimated_minutes": 50,
+      "planned_date": "2026-12-22",
+      "prerequisites": [
+        "t3-1"
+      ],
+      "status": "completed",
+      "difficulty": "hard",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-19",
+      "actual_minutes": null,
+      "adjustment_reason": "12-17经用户确认周期顺延至01-18",
+      "exercises": [
+        "模拟 CAPTCHA 场景：Agent 检测到反爬后自动暂停，等待人工输入后继续执行"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "系统原理",
+      "resources": [],
+      "post_study_output": "含 2 个条件分支和 1 个 interrupt 节点的 LangGraph Agent 代码"
+    },
+    {
+      "id": "t4-1",
+      "stage_id": "stage-4",
+      "topic": "Agent + 爬虫融合架构",
+      "title": "设计并实现完整爬虫工具集（4+ 工具）",
+      "learning_outcome": "实现 fetch_page（HTTP 抓取）、render_page（Playwright 浏览器渲染）、parse_html（结构化解析）、detect_antibot（反爬检测）等工具，全部 Pydantic 化并注册到 Agent",
+      "estimated_minutes": 60,
+      "planned_date": "2026-12-26",
+      "prerequisites": [
+        "t3-2"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-20",
+      "actual_minutes": null,
+      "adjustment_reason": "12-17经用户确认周期顺延至01-18",
+      "exercises": [
+        "分别用静态页面（httpbin）和 JS 渲染页面测试 Agent 能否自主选择正确的抓取工具"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "实战项目",
+      "resources": [
+        {
+          "url": "https://playwright.dev/python/docs/intro",
+          "type": "选学",
+          "output": "Playwright Python 基本用法（如已熟悉可跳过）"
+        }
+      ],
+      "post_study_output": "4 个完整的爬虫工具模块代码 + Agent 自主工具选择的测试日志"
+    },
+    {
+      "id": "t4-2",
+      "stage_id": "stage-4",
+      "topic": "Agent + 爬虫融合架构",
+      "title": "混合架构设计：确定性脚本 + AI 决策层",
+      "learning_outcome": "理解并实践「重复性操作用确定性脚本、决策/异常处理用 AI」的混合架构设计原则，了解 Browser Use 等 AI 浏览器代理的架构思想",
+      "estimated_minutes": 40,
+      "planned_date": "2026-12-29",
+      "prerequisites": [
+        "t4-1"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-22",
+      "actual_minutes": null,
+      "adjustment_reason": "12-17经用户确认周期顺延至01-18",
+      "exercises": [
+        "设计一个混合架构图：标注哪些环节走确定性脚本、哪些走 AI 决策、什么条件触发切换"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "实战项目",
+      "resources": [
+        {
+          "url": "https://github.com/browser-use/browser-use",
+          "type": "参考",
+          "output": "了解 observe-think-act 架构思想，不需深入源码"
+        }
+      ],
+      "post_study_output": "混合架构设计文档（Mermaid 图 + 设计决策说明）"
+    },
+    {
+      "id": "t5-1",
+      "stage_id": "stage-5",
+      "topic": "FastAPI 异步服务化",
+      "title": "Agent 封装为 FastAPI 异步 HTTP 服务",
+      "learning_outcome": "用 FastAPI 把 Agent 封装为异步 HTTP API，含请求体 Pydantic 校验、SSE 流式响应、超时控制、健康检查端点",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-03",
+      "prerequisites": [
+        "t4-2"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-22",
+      "actual_minutes": null,
+      "adjustment_reason": "12-17经用户确认周期顺延至01-18",
+      "exercises": [
+        "用 curl 或 httpie 调用 API，提交一个 URL，验证流式响应和最终结构化输出"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [
+        {
+          "url": "https://fastapi.tiangolo.com/advanced/",
+          "type": "选学",
+          "output": "SSE / StreamingResponse 相关章节"
+        }
+      ],
+      "post_study_output": "FastAPI 服务代码 + API 请求/响应示例 + 健康检查验证"
+    },
+    {
+      "id": "t5-2",
+      "stage_id": "stage-5",
+      "topic": "可观测性与结构化日志",
+      "title": "生产级日志集成 + Agent step tracing",
+      "learning_outcome": "把 W2 的结构化日志整合到 FastAPI 服务中，每次请求生成完整的 Agent 执行 trace（含请求 ID、每步耗时、token 用量、工具调用链）",
+      "estimated_minutes": 30,
+      "planned_date": "2027-01-06",
+      "prerequisites": [
+        "t5-1"
+      ],
+      "status": "completed",
+      "difficulty": "easy",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-22",
+      "actual_minutes": null,
+      "adjustment_reason": "12-17经用户确认周期顺延至01-18",
+      "exercises": [
+        "运行一次完整请求后，从日志文件重建 Agent 的完整推理过程"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [],
+      "post_study_output": "日志集成代码 + 一次完整请求的 trace 日志示例"
+    },
+    {
+      "id": "t6-1",
+      "stage_id": "stage-6",
+      "topic": "项目打磨与知识体系化",
+      "title": "项目收官：边界 case 处理 + README + 架构图",
+      "learning_outcome": "处理项目边界 case（无效 URL、API 限流、超长页面截断等），编写完整 README（项目介绍、架构图、安装运行步骤、API 文档、设计决策），绘制系统架构图",
+      "estimated_minutes": 50,
+      "planned_date": "2026-12-23",
+      "prerequisites": [
+        "t5-2"
+      ],
+      "status": "completed",
+      "difficulty": "medium",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-26",
+      "actual_minutes": null,
+      "adjustment_reason": "进度大幅超前，提前至12-23~12-24收官",
+      "exercises": [
+        "从零 clone 项目，按 README 步骤安装运行，验证 Demo 是否开箱即用"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "实战项目",
+      "resources": [],
+      "post_study_output": "完整 README.md + 系统架构 Mermaid 图 + 至少 3 个边界 case 的处理代码"
+    },
+    {
+      "id": "t6-2",
+      "stage_id": "stage-6",
+      "topic": "MCP 与 Agent 生态",
+      "title": "了解 MCP 协议定位 + Agent 生态全景",
+      "learning_outcome": "理解 MCP（Model Context Protocol）的 Server/Client 架构与三种原语（Tools/Resources/Prompts），了解 Agent 领域当前生态全景（LangGraph / CrewAI / AutoGen / Browser Use 等的定位与选择原则）",
+      "estimated_minutes": 30,
+      "planned_date": "2026-12-23",
+      "prerequisites": [
+        "t3-2"
+      ],
+      "status": "completed",
+      "difficulty": "easy",
+      "mastery": 90,
+      "actual_completed_date": "2026-12-26",
+      "actual_minutes": null,
+      "adjustment_reason": "12-25 纳入 knowledge-assistant/mcp_server.py 作为 MCP vs Function Calling 源码对照",
+      "exercises": [
+        "画一张 Agent 生态全景图：标注每个框架/工具的定位、适用场景和你在本项目中选/不选的理由"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "工具版图",
+      "resources": [
+        {
+          "url": "https://modelcontextprotocol.io",
+          "type": "参考",
+          "output": "理解 MCP 的定位和三种原语"
+        },
+        {
+          "url": "OthersProject/knowledge-assistant/mcp_server.py",
+          "type": "必学（本地参考项目）",
+          "output": "对比 FastMCP 六站调用链与自写 TOOL_REGISTRY（Function Calling）的 1:1 源码差异"
+        }
+      ],
+      "post_study_output": "Agent 生态全景图 + MCP 核心概念理解笔记"
+    },
+    {
+      "id": "t6-3",
+      "stage_id": "stage-6",
+      "topic": "项目打磨与知识体系化",
+      "title": "模拟面试 + 完整 Demo 演示",
+      "learning_outcome": "能口述项目每一步工程设计的 why/trade-off，能扛住连续追问（为什么手搓再上框架？为什么用状态机？容错怎么做？爬虫和 Agent 怎么分层？日志怎么设计？）",
+      "estimated_minutes": 40,
+      "planned_date": "2026-12-24",
+      "prerequisites": [
+        "t6-1",
+        "t6-2"
+      ],
+      "status": "completed",
+      "difficulty": "hard",
+      "mastery": 85,
+      "actual_completed_date": "2026-12-26",
+      "actual_minutes": null,
+      "adjustment_reason": "进度大幅超前，提前至12-23~12-24收官",
+      "exercises": [
+        "导师模拟面试官角色，连续追问 5 个架构决策问题"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "资源与延伸",
+      "resources": [],
+      "post_study_output": "模拟面试问答记录 + 自我评估"
+    },
+    {
+      "id": "t7-1",
+      "stage_id": "stage-7",
+      "topic": "Agent 评测与 A/B 实验",
+      "title": "精读 knowledge-assistant：Eval 评测体系、obs 钩子与防死循环单测",
+      "learning_outcome": "理解如何设计 Agent 评测集（questions.jsonl）、自动裁判（judge.py）、低开销观测钩子（obs.py）与工具集 A/B 对照实验（理解为何多挂无关工具会拉低召回与通过率）",
+      "estimated_minutes": 45,
+      "planned_date": "2026-12-29",
+      "prerequisites": [
+        "t6-3"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": "2026-12-25 应用户要求纳入 OthersProject/knowledge-assistant 精读计划",
+      "exercises": [
+        "精读 eval/README.md、eval/judge.py、obs.py 与 test_core.py，为自己的自愈爬虫设计一份 5~10 题的迷你评测集方案"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "标准工作流",
+      "resources": [
+        {
+          "url": "OthersProject/knowledge-assistant/eval/README.md",
+          "type": "必学（本地参考项目）",
+          "output": "理解通过率 / recall@k / P50 延迟与工具集对照实验"
+        },
+        {
+          "url": "OthersProject/knowledge-assistant/obs.py",
+          "type": "必学（本地参考项目）",
+          "output": "理解零开销默认关闭的可观测钩子写法"
+        },
+        {
+          "url": "OthersProject/knowledge-assistant/test_core.py",
+          "type": "选学（本地参考项目）",
+          "output": "理解路由防死循环单元测试"
+        }
+      ],
+      "post_study_output": "Eval 评测体系精读笔记 + 自愈爬虫迷你 Eval 设计方案"
+    },
+    {
+      "id": "t7-2",
+      "stage_id": "stage-7",
+      "topic": "RAG 向量检索与长期记忆",
+      "title": "精读 knowledge-assistant：Chroma 本地 RAG 与跨会话长期记忆滑动窗口",
+      "learning_outcome": "理解切块 → 向量化 → Chroma 检索工具封装（build_kb.py），以及跨会话 memory.json 持久化与长对话滑动窗口裁剪（治 prompt_tokens 滚雪球）",
+      "estimated_minutes": 50,
+      "planned_date": "2027-01-02",
+      "prerequisites": [
+        "t7-1"
+      ],
+      "status": "pending",
+      "difficulty": "medium",
+      "mastery": 0,
+      "actual_completed_date": null,
+      "actual_minutes": null,
+      "adjustment_reason": "2026-12-25 应用户要求纳入 OthersProject/knowledge-assistant 精读计划",
+      "exercises": [
+        "精读 build_kb.py 与 main.py 中的 RAG 工具和滑动窗口逻辑，规划如何把本地 js逆向百例 笔记灌入 Chroma"
+      ],
+      "mistake_refs": [],
+      "domain_layer": "资源与延伸",
+      "resources": [
+        {
+          "url": "OthersProject/knowledge-assistant/build_kb.py",
+          "type": "必学（本地参考项目）",
+          "output": "理解切块写入 Chroma 的最小闭环"
+        },
+        {
+          "url": "OthersProject/knowledge-assistant/main.py",
+          "type": "必学（本地参考项目）",
+          "output": "看清记忆持久化 + 滑动窗口裁剪 + 拒答边界的实现"
+        }
+      ],
+      "post_study_output": "RAG 与长期记忆精读笔记 + 逆向知识库迁移草案"
+    }
+  ],
+  "final_project": {
+    "title": "具备反爬诊断与规则自愈能力的智能采集 Agent（Self-Healing Scraper Agent）",
+    "description": "平时 0 token 运行确定性爬虫与 selectors.json 配置；一旦抓取异常或为空，唤醒 Agent 自动区分「反爬拦截（403/CAPTCHA）」与「网页改版」，若为改版则基于新 HTML 自动推导新选择器、沙箱试跑并通过 Pydantic 校验，经 LangGraph Human-in-the-Loop 人工审批后安全回写配置恢复上线，整体封装为带结构化 trace 的 FastAPI 服务。",
+    "tech_stack": [
+      "Python 3.12",
+      "openai SDK (DeepSeek/GLM)",
+      "LangGraph",
+      "Pydantic v2",
+      "FastAPI",
+      "httpx",
+      "Playwright",
+      "structlog/loguru"
+    ],
+    "deliverables": [
+      "FastAPI 服务代码",
+      "4+ 爬虫工具模块",
+      "LangGraph 状态机编排",
+      "结构化日志系统",
+      "README + 架构图",
+      "模拟面试问答记录"
+    ]
+  },
+  "updated_at": "2026-12-26T17:46:36+08:00"
+}
