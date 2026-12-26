@@ -1,0 +1,8 @@
+{
+  "url": "https://quotes.toscrape.com/",
+  "fetch_strategy": "http",
+  "selectors": {
+    "quote": ".quote .text",
+    "author": ".quote .author"
+  }
+}

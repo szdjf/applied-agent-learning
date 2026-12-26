@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+openai
+langgraph
+pydantic
+httpx
+beautifulsoup4
+playwright

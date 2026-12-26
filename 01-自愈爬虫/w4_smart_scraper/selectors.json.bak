@@ -1,0 +1,9 @@
+{
+  "url": "https://quotes.toscrape.com/",
+  "fetch_strategy": "http",
+  "selectors": {
+    "title": "title",
+    "quote": ".old-broken-class-v1",
+    "author": ".quote .author"
+  }
+}
