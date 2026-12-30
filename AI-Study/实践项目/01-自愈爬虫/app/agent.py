@@ -12,7 +12,7 @@ from langgraph.types import Command, interrupt
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
-# ★ 一行导入你刚亲手写好的 4 把专业爬虫工具！
+# 导入工具层的两个入口函数：生成工具说明书 + 安全调度执行
 from app.tools.scraper import build_openai_tools, run_tool_safely
 
 # 自动向上找上一级 实践项目/.env，不用复制两份密钥
@@ -53,21 +53,16 @@ def clean_json_text(raw: str) -> str:
 
 
 # ================= 出口诊断与自愈报告图纸 =================
-class QuoteItem(BaseModel):
-    text: str = Field(..., description="名言原文")
-    author: str = Field(..., description="作者姓名")
-
-
 class ScrapeDiagnosisReport(BaseModel):
     url: str = Field(..., description="目标网址")
     fetch_strategy: str = Field(..., description="最终生效的抓取方式：'http'、'playwright' 或 'blocked'")
     blocked: bool = Field(..., description="是否遭遇反爬拦截")
     antibot_diagnosis: str = Field(default="无明显反爬", description="反爬诊断结论")
     working_selectors: dict[str, str] = Field(default_factory=dict, description="验证通过的 CSS 选择器字典")
-    summary: str = Field(..., description="用简洁中文直接回答用户的采集目标（给人看）")       # ★ 新增：人话总结！
-    extracted_data: dict = Field(default_factory=dict, description="提取出的结构化数据字典（给程序用）")  # ★ 替代写死的 top_quotes！
+    summary: str = Field(..., description="用简洁中文直接回答用户的采集目标（给人看）")
+    extracted_data: dict = Field(default_factory=dict, description="提取出的结构化数据字典（给程序用）")
 
-# ================= LangGraph 状态机（完全复用 W3 骨架！） =================
+# ================= LangGraph 状态机 =================
 class AgentState(TypedDict):
     messages: Annotated[list[dict], operator.add]
     step: int
@@ -80,7 +75,9 @@ class AgentState(TypedDict):
 def llm_node(state: AgentState) -> dict:
     step = state["step"] + 1
     print(f"\n--- [Node: llm_node | Step {step}/{state['max_steps']}] ---")
+    # print(f"调试看一下state---{state}")
     resp = call_llm_resilient(state["messages"], build_openai_tools(), force_fallback=state["use_strong_model"])
+    # print(f"调试看一下state---{resp}")
     msg = resp.choices[0].message
     assistant_dict = msg.model_dump(exclude_none=True)
 
@@ -138,42 +135,3 @@ def build_graph():
     workflow.add_conditional_edges("tool_node", route_after_tool, {"human": "human_captcha_node", "llm": "llm_node"})
     workflow.add_conditional_edges("llm_node", route_after_llm, {"tools": "tool_node", "retry_llm": "llm_node", "end": END})
     return workflow.compile(checkpointer=MemorySaver())
-
-
-if __name__ == "__main__":
-    app = build_graph()
-    schema_str = json.dumps(ScrapeDiagnosisReport.model_json_schema(), ensure_ascii=False)
-
-    # ★ 实战靶场：纯 JS 动态渲染版名言站！看看 Agent 能不能先 HTTP 试探 -> 发现空壳 -> 自主切换 Playwright 渲染！
-    target_url = "https://quotes.toscrape.com/js/"
-    initial_state: AgentState = {
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "你是专业采集与反爬诊断 Agent。标准工作流：\n"
-                    "1. 优先调 fetch_http 试探；若发现 visible_text_len 极小（JS 动态渲染页）或选择器提空，再改调 render_browser。\n"
-                    "2. 若遭遇 403/429，调 detect_antibot 诊断，未遇到禁止调用，antibot_diagnosis直接填‘无明显反爬’。\n"
-                    "3. 拿到页面后，必须调用 test_selectors 验证 title/quote/author 选择器全部命中，再输出最终纯 JSON：\n"
-                    f"{schema_str}"
-                ),
-            },
-            {"role": "user", "content": f"抓取 {target_url} ，提取页面标题、前 3 条名言及作者，并给出验证通过的 CSS 选择器。"},
-        ],
-        "step": 0,
-        "max_steps": 10,
-        "format_fail_count": 0,
-        "use_strong_model": False,
-        "report": None,
-    }
-
-    config = {"configurable": {"thread_id": "w4-js-test-001"}}
-    result = app.invoke(initial_state, config=config)
-    while "__interrupt__" in result:
-        info = result["__interrupt__"][0].value
-        user_decision = input(f"\n⏸️ {info['reason']} | {info['prompt']}\n你的指令 > ").strip()
-        result = app.invoke(Command(resume=user_decision), config=config)
-
-    print("\n================ 最终采集与诊断报告 ================")
-    if result.get("report"):
-        print(result["report"].model_dump_json(indent=2))

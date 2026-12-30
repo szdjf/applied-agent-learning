@@ -39,11 +39,11 @@ class TestSelectorsArgs(BaseModel):
 
 def _save_page(url: str, status_code: int, headers: dict, text: str) -> str:
     global _page_seq
-    # ★ 边界 A：超过 50 页自动淘汰最早存入的那一页（Python 3.7+ dict 保持插入顺序）
+    # 边界 A：超过 50 页自动淘汰最早存入的那一页（Python 3.7+ dict 保持插入顺序）
     if len(PAGE_CACHE) >= MAX_CACHE_PAGES:
         oldest_key = next(iter(PAGE_CACHE))
         PAGE_CACHE.pop(oldest_key, None)
-    # ★ 边界 B：超长页面截断保护，防 OOM 和 BeautifulSoup 卡死
+    # 边界 B：超长页面截断保护，防 OOM 和 BeautifulSoup 卡死
     safe_html = text[:MAX_HTML_BYTES]
     _page_seq += 1
     page_id = f"page_{_page_seq}"
@@ -72,7 +72,7 @@ def fetch_http(args: FetchHttpArgs) -> str:
         "blocked": False,
         "status_code": resp.status_code,
         "html_length": len(resp.text),
-        "visible_text_len": len(visible_text),   # ★ JS 空壳页这里会非常小！
+        "visible_text_len": len(visible_text),   # JS 空壳页这里会非常小
         "script_count": script_count,
         "preview": resp.text[:1200],
     }, ensure_ascii=False)
@@ -150,7 +150,7 @@ def test_selectors(args: TestSelectorsArgs) -> str:
     return json.dumps({
         "page_id": args.page_id,
         "all_passed": len(empty_fields) == 0,
-        "empty_fields": empty_fields,   # ★ 只要这里不为空，Agent 就知道哪条规则失效了，需要换渲染或重写选择器！
+        "empty_fields": empty_fields,   # 只要这里不为空，Agent 就知道哪条规则失效了，需要换渲染或重写选择器
         "details": report,
         "next_action": (
             "所有字段已验证通过！请立即停止调用任何工具，直接根据 details 里的样本输出最终纯 JSON 报告。"

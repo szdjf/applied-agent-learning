@@ -2,10 +2,10 @@
   "schema_version": "1.0.0",
   "state": "in_session",
   "onboarding_completed": true,
-  "current_topic": "Agent 开发（第二周期：RAG 与知识库）",
-  "current_date": "2026-12-26",
+  "current_topic": "01-自愈爬虫 重构改造（M1→M3，02项目暂延期）",
+  "current_date": "2026-12-30",
   "active_task_id": "t2c-1",
   "session_id": null,
   "last_completed_date": "2026-12-26",
-  "updated_at": "2026-12-26T18:22:53+08:00"
+  "updated_at": "2026-12-30T20:05:27+08:00"
 }
