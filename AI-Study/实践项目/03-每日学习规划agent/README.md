@@ -46,8 +46,8 @@
 **1. 克隆并进入目录**
 
 ```bash
-git clone <仓库地址>
-cd AI-Study/实践项目/03-每日学习规划agent
+git clone https://github.com/szdjf/applied-agent-learning.git
+cd applied-agent-learning/AI-Study/实践项目/03-每日学习规划agent
 ```
 
 **2. 建虚拟环境并装依赖**
@@ -114,9 +114,10 @@ python run.py
 ## 目录结构
 
 ```
-每日学习规划系统/
+03-每日学习规划agent/
 ├── README.md            # 本文件
 ├── 需求文档.md           # 完整需求规格（想改功能先看这个）
+├── 开发文档.md           # 实现细节、函数职责与版本变更（写代码时的直接依据）
 ├── profile.md           # Agent 全局设置【个人数据，不进仓库】
 ├── profile.example.md   # 上面那份的脱敏模板【进仓库】
 ├── .env                 # API Key【个人数据，不进仓库】
@@ -131,6 +132,9 @@ python run.py
 │   ├── schemas.py       # 请求响应格式
 │   ├── agent.py         # 提示词拼接 + 调大模型 + JSON 解析
 │   ├── jobs.py          # 后台生成任务
+│   ├── bg_jobs.py       # 通用后台任务注册表（聊天 / 动作 / 拆解）
+│   ├── reverse_pick.py  # 逆向「每日一题」确定性选题器
+│   ├── backfill_reverse_done.py  # 一次性维护脚本：补写历史「已做」台账
 │   ├── mdio.py          # md 解析、每日计划读写、回写定位
 │   └── static/
 │       ├── plan.html        # 今日计划页（含右侧 Agent 讨论抽屉）
@@ -140,6 +144,7 @@ python run.py
 │       ├── style.css        # 全站唯一样式源（改样式要 bump ?v=）
 │       ├── api.js           # 公共前端小工具（fetch / esc / 日期）
 │       └── bg/              # 各页背景图
+├── tests/               # pytest 用例
 ├── roadmaps/    # ← 把你的路线 md 放这里
 │   └── _说明.txt          # 目录说明与格式要求
 ├── plans/               # 每日计划 md（程序生成）【不进仓库】
@@ -163,14 +168,16 @@ python run.py
 
 ---
 
-## 一起改这个项目
+## 在 monorepo 中改这个项目
 
-- **仓库是"程序"，不是"数据"**：代码共享，学习数据各留各的。你的 `profile.md`、路线 md、每日计划、Key 都不会进仓库
+本项目现在是 [`applied-agent-learning`](https://github.com/szdjf/applied-agent-learning) 仓库下的一个子目录（`AI-Study/实践项目/03-每日学习规划agent/`），不再是独立仓库。
+
+- **仓库是"程序"，不是"数据"**：你的 `profile.md`、路线 md、每日计划、Key、数据库都由本目录的 `.gitignore` 排除，不会进仓库
 - **提交前先看 `git status`**：确认没把 `plans/`、`data/`、`.env`、`profile.md`、路线 md 带进去
-- **提示词与校验逻辑是核心资产**：改动前先在 issue 里说一声，避免两人同时大改
-- **报 bug 用 issue**：复现步骤 + 期望行为 + 实际行为
+- **提示词与校验逻辑是核心资产**：改动前先读 `开发文档.md` 对应章节，并跑 `pytest`
+- **报 bug / 提需求**：到 monorepo 仓库提 issue，注明项目编号 `03`，附复现步骤 + 期望行为 + 实际行为
 
-详细协作约定、什么进/不进仓库、以后想开源的前置条件，见 `需求文档.md` 第 12 节。
+详细协作约定、什么进/不进仓库、以后想开源的前置条件，见 `需求文档.md` 第 12 节（其中涉及「独立仓库」的表述以本节为准）。
 
 ---
 

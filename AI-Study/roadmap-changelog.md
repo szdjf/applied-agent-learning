@@ -2,6 +2,19 @@
 
 > 记录每次对学习计划（特别是未来 3~7 天滚动窗口）的调整：改了什么、为什么改。
 
+- **2026-12-30（📝 文档去重整理 + 02 项目定位变更记录）**：
+  - **改了什么**：① `02-逆向RAG助手` 定位由 12-29 的「反爬排错与方案 RAG 助手（反爬军师）」改为「**逆向教学对话 Agent（面向零基础小白）**」，目录名沿用原路径；`实践项目/README.md`、根 `README.md` 与 `02/README.md` 三处已统一。② 删除根目录重复的 `SKILL.md`，唯一保留 `AI-Study/.agents/skills/ai-learning-mentor/SKILL.md`；`.gitignore` 收敛为根（通用规则）+ 各项目自带。③ `01` 复盘文档移入 `docs/`，`fetch_strategy` 枚举在 README/PRD/TDD 统一为 `http / playwright / playwright_sniff / blocked`。
+  - **为什么改**：消除多处文档重复与过期描述，每类信息只保留一处真相源。
+  - **待办（下次学习会话）**：`状态数据/roadmap.json`、`system-state.json`、`dashboard-data.json` 中 `cycle-2` 仍写 12-29 的「反爬军师」描述（含 `search_anticrawl_notes`、15 道反爬排错评测题），需通过 `Dashboard/服务/data_store.py` 同步为新定位——本次整理未触碰这些 JSON。
+
+- **2026-12-30（🛠️ 02 项目暂延期，切回 `01-自愈爬虫` 定位重构与改造）**：
+  - **改了什么**：`02-逆向RAG助手`（`t2c-1`~`t2c-8`）暂延期；当前主线切回 `实践项目/01-自愈爬虫/`，基于用户重写好的 `README.md`、`docs/需求文档.md`、`docs/技术设计文档.md` 与 `定位重构与改造复盘.md`，按 **M1（`extract.py` + `selectors.json` + `run_deterministic_scraper`）→ M2（`agent.py` + `scraper.py` + `trace.py` + `runner.py`）→ M3（清理与 AC-1~AC-4 验收）** 推进重构改造。
+  - **为什么改**：用户识别出旧版 `01` 存在「身份错位 + 表达错位」，决定先吃透并落地一次完整的“读项目 → 写 PRD/TDD → 改项目 → 端到端验收”工程闭环，再继续第二周期 RAG。
+
+- **2026-12-29（🔄 第二周期项目场景切换为方案 A）**：
+  - **改了什么**：经用户确认，将第二周期 `cycle-2`（`t2c-1`~`t2c-8`）的业务场景从「66 篇 JS 逆向笔记 RAG 助手」切换为**「反爬排错与方案 RAG 助手（反爬军师）」**（目录暂沿用 `实践项目/02-逆向RAG助手/`，工具名改为 `search_anticrawl_notes`，精确词对比样本改为 `412` / `JA3` / `__jsl_clearance` / `curl_cffi`）。同步更新了 `状态数据/roadmap.json`、`system-state.json`、`dashboard-data.json`、`实践项目/README.md` 与 `实践项目/02-逆向RAG助手/README.md`。
+  - **为什么改**：用户希望第二周期贴近爬虫日常场景；反爬排错同时包含自然语言现象描述（语义检索）与精确状态码/请求头/库名（BM25 关键词检索），与 RAG 混合检索考点高度契合。
+
 - **2026-12-26（🚀 开启第二周期 `cycle-2`）**：
   - **改了什么**：将第一周期（15/15）完整备份存档至 `总结/阶段/cycle-1-archive/`；新建第二周期「滚雪球实战：RAG + 逆向知识库 Agent」（4 阶段 8 任务 `t2c-1`~`t2c-8`），已激活 `t2c-1` 并建好空目录 `实践项目/c2_reverse_rag_agent/`。
   - **为什么改**：用户决定采用「滚雪球实战法」——自己独立手写第一周期老底子巩固肌肉记忆，在此基础上逐步叠加 RAG 新能力。
